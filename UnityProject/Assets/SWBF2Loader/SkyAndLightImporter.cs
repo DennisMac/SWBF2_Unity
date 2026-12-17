@@ -45,65 +45,102 @@ namespace SWBF2VR.Loader
         private static readonly uint HashColor = SwbfConvert.FnvHash("Color");
         private static readonly uint HashRotation = SwbfConvert.FnvHash("Rotation");
 
+        private static Material _savedDefaultSkybox;
+        private static bool _savedDefaultSkyboxInit;
+
         public int SkyMeshCount { get; private set; }
 
         public SkyAndLightImporter(MeshImporter meshes)
         {
             _meshes = meshes;
             _unlitShader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Texture");
+            if (!_savedDefaultSkyboxInit)
+            {
+                _savedDefaultSkybox = RenderSettings.skybox;
+                _savedDefaultSkyboxInit = true;
+            }
         }
 
-        public GameObject ImportSkyAndLighting(IntPtr mapLevelPtr, string skyName, Transform parent)
+        public GameObject ImportSkyAndLighting(
+            IntPtr mapLevelPtr,
+            string skyName,
+            Transform parent,
+            bool isSpaceMap = false,
+            IntPtr spaceSkyLevelPtr = default)
         {
             var skyRoot = new GameObject($"SWBF2_Sky_{skyName}");
             skyRoot.transform.SetParent(parent, false);
             skyRoot.AddComponent<SkydomeFollower>();
 
-            ApplyDefaultLighting();
+            ApplyDefaultLighting(isSpaceMap);
 
-            if (mapLevelPtr == IntPtr.Zero) return skyRoot;
+            if (mapLevelPtr == IntPtr.Zero && spaceSkyLevelPtr == IntPtr.Zero) return skyRoot;
 
-            // 1. Parse Skydome Configs
-            IntPtr skyCfgsPtr = LibSWBF2Native.Level_GetConfigs(mapLevelPtr, (uint)EConfigType.Skydome, out int numSkyCfgs);
-            if (skyCfgsPtr != IntPtr.Zero && numSkyCfgs > 0)
+            // 1. Parse Skydome Configs (prefer SPA/spa_sky.lvl on Space Battles where the planet & star domes live)
+            var loadedSkyGeoms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (spaceSkyLevelPtr != IntPtr.Zero)
             {
-                // Copy config pointers immediately (static cache in LibSWBF2)
-                IntPtr[] skyCfgs = new IntPtr[numSkyCfgs];
-                for (int i = 0; i < numSkyCfgs; i++)
-                {
-                    skyCfgs[i] = Marshal.ReadIntPtr(skyCfgsPtr, i * IntPtr.Size);
-                }
+                ImportSkydomeConfigsFromLevel(spaceSkyLevelPtr, skyRoot.transform, loadedSkyGeoms, isSpaceMap);
+            }
+            if (mapLevelPtr != IntPtr.Zero)
+            {
+                ImportSkydomeConfigsFromLevel(mapLevelPtr, skyRoot.transform, loadedSkyGeoms, isSpaceMap);
+            }
 
-                var loadedSkyGeoms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (IntPtr cfg in skyCfgs)
+            // 2. Parse Lighting Configs from the map LVL
+            if (mapLevelPtr != IntPtr.Zero)
+            {
+                IntPtr lightCfgsPtr = LibSWBF2Native.Level_GetConfigs(mapLevelPtr, (uint)EConfigType.Lighting, out int numLightCfgs);
+                if (lightCfgsPtr != IntPtr.Zero && numLightCfgs > 0)
                 {
-                    if (cfg == IntPtr.Zero) continue;
-                    ParseSkyContainer(cfg, isScope: false, skyRoot.transform, loadedSkyGeoms, depth: 0);
+                    IntPtr[] lightCfgs = new IntPtr[numLightCfgs];
+                    for (int i = 0; i < numLightCfgs; i++)
+                    {
+                        lightCfgs[i] = Marshal.ReadIntPtr(lightCfgsPtr, i * IntPtr.Size);
+                    }
+
+                    foreach (IntPtr cfg in lightCfgs)
+                    {
+                        if (cfg == IntPtr.Zero) continue;
+                        ParseLightingConfig(cfg);
+                    }
                 }
             }
 
-            // 2. Parse Lighting Configs
-            IntPtr lightCfgsPtr = LibSWBF2Native.Level_GetConfigs(mapLevelPtr, (uint)EConfigType.Lighting, out int numLightCfgs);
-            if (lightCfgsPtr != IntPtr.Zero && numLightCfgs > 0)
+            // 3. Space Battle atmosphere polish: strictly zero fog, pitch-black sky background, and crisp 3D starfield
+            if (isSpaceMap)
             {
-                IntPtr[] lightCfgs = new IntPtr[numLightCfgs];
-                for (int i = 0; i < numLightCfgs; i++)
-                {
-                    lightCfgs[i] = Marshal.ReadIntPtr(lightCfgsPtr, i * IntPtr.Size);
-                }
-
-                foreach (IntPtr cfg in lightCfgs)
-                {
-                    if (cfg == IntPtr.Zero) continue;
-                    ParseLightingConfig(cfg);
-                }
+                RenderSettings.fog = false;
+                RenderSettings.skybox = null;
+                Color spaceBlack = new Color(0.004f, 0.006f, 0.016f, 1f);
+                ApplyCameraSkyClear(CameraClearFlags.SolidColor, spaceBlack);
+                BuildProceduralStarfield(skyRoot.transform);
+                SkyMeshCount = Mathf.Max(1, SkyMeshCount);
             }
 
-            Debug.Log($"[SWBF2VR] Sky & Lighting imported for '{skyName}': {SkyMeshCount} sky meshes.");
+            Debug.Log($"[SWBF2VR] Sky & Lighting imported for '{skyName}' (space={isSpaceMap}): {SkyMeshCount} sky meshes.");
             return skyRoot;
         }
 
-        private void ParseSkyContainer(IntPtr ptr, bool isScope, Transform skyRoot, HashSet<string> loadedGeoms, int depth, bool insideDomeModel = false)
+        private void ImportSkydomeConfigsFromLevel(IntPtr levelPtr, Transform skyRoot, HashSet<string> loadedSkyGeoms, bool isSpaceMap)
+        {
+            IntPtr skyCfgsPtr = LibSWBF2Native.Level_GetConfigs(levelPtr, (uint)EConfigType.Skydome, out int numSkyCfgs);
+            if (skyCfgsPtr == IntPtr.Zero || numSkyCfgs <= 0) return;
+
+            IntPtr[] skyCfgs = new IntPtr[numSkyCfgs];
+            for (int i = 0; i < numSkyCfgs; i++)
+            {
+                skyCfgs[i] = Marshal.ReadIntPtr(skyCfgsPtr, i * IntPtr.Size);
+            }
+
+            foreach (IntPtr cfg in skyCfgs)
+            {
+                if (cfg == IntPtr.Zero) continue;
+                ParseSkyContainer(cfg, isScope: false, skyRoot, loadedSkyGeoms, depth: 0, insideDomeModel: false, isSpaceMap: isSpaceMap);
+            }
+        }
+
+        private void ParseSkyContainer(IntPtr ptr, bool isScope, Transform skyRoot, HashSet<string> loadedGeoms, int depth, bool insideDomeModel = false, bool isSpaceMap = false)
         {
             if (ptr == IntPtr.Zero || depth > 5) return;
 
@@ -124,20 +161,17 @@ namespace SWBF2VR.Loader
                     string geomName = SwbfConvert.PtrToAnsiString(LibSWBF2Native.Field_GetString(f, 0));
                     if (!string.IsNullOrEmpty(geomName) && loadedGeoms.Add(geomName))
                     {
-                        SpawnSkyModel(geomName, skyRoot);
+                        SpawnSkyModel(geomName, skyRoot, isSpaceMap);
                     }
                 }
-                else if (hash == HashFogColor && numVals >= 3)
+                else if (!isSpaceMap && hash == HashFogColor && numVals >= 3)
                 {
                     Color fogCol = ReadRgbColor(f);
                     RenderSettings.fog = true;
                     RenderSettings.fogColor = fogCol;
-                    if (Camera.main != null)
-                    {
-                        Camera.main.backgroundColor = fogCol;
-                    }
+                    ApplyCameraSkyClear(CameraClearFlags.SolidColor, fogCol);
                 }
-                else if (hash == HashFogRange && numVals >= 2)
+                else if (!isSpaceMap && hash == HashFogRange && numVals >= 2)
                 {
                     float fogNear = LibSWBF2Native.Field_GetFloat(f, 0);
                     float fogFar = LibSWBF2Native.Field_GetFloat(f, 1);
@@ -149,31 +183,32 @@ namespace SWBF2VR.Loader
                         RenderSettings.fogEndDistance = Mathf.Max(RenderSettings.fogStartDistance + 50f, fogFar);
                     }
                 }
-                else if (hash == HashBottomColor && numVals >= 3)
+                else if (!isSpaceMap && hash == HashBottomColor && numVals >= 3)
                 {
                     Color col = ReadRgbColor(f);
-                    if (Camera.main != null) Camera.main.backgroundColor = col;
+                    ApplyCameraSkyClear(CameraClearFlags.SolidColor, col);
                 }
 
                 // Recurse into child Scope (SkyInfo, DomeInfo, DomeModel, Fog, etc.)
                 if (LibSWBF2Native.Field_FetchAllFields(f, out IntPtr childScope) != 0 && childScope != IntPtr.Zero)
                 {
-                    ParseSkyContainer(childScope, isScope: true, skyRoot, loadedGeoms, depth + 1, insideDomeModel || hash == HashDomeModel);
+                    ParseSkyContainer(childScope, isScope: true, skyRoot, loadedGeoms, depth + 1, insideDomeModel || hash == HashDomeModel, isSpaceMap);
                 }
             }
         }
 
-        private void SpawnSkyModel(string geomName, Transform skyRoot)
+        private void SpawnSkyModel(string geomName, Transform skyRoot, bool isSpaceMap)
         {
             ImportedModel model = _meshes.GetOrLoad(geomName, includeCollision: false);
             if (model == null || model.RenderMesh == null) return;
 
             var go = new GameObject($"SkyMesh_{geomName}");
             go.transform.SetParent(skyRoot, false);
-            // Scale slightly to comfortably sit inside farClipPlane (1500-2000m) while enclosing map
+            // Scale to sit inside farClipPlane (6500m on space maps, 2000m on planetary maps) while enclosing the map
             Bounds b = model.RenderMesh.bounds;
             float maxExtent = Mathf.Max(b.extents.x, b.extents.y, b.extents.z);
-            float scale = maxExtent > 1f ? Mathf.Clamp(600f / maxExtent, 1f, 25f) : 10f;
+            float targetRadius = isSpaceMap ? 3200f : 600f;
+            float scale = maxExtent > 1f ? Mathf.Clamp(targetRadius / maxExtent, 1f, isSpaceMap ? 60f : 25f) : 10f;
             go.transform.localScale = Vector3.one * scale;
 
             var mf = go.AddComponent<MeshFilter>();
@@ -187,10 +222,11 @@ namespace SWBF2VR.Loader
             for (int i = 0; i < model.Materials.Length; i++)
             {
                 Material src = model.Materials[i];
+                bool isTransparent = src != null && src.renderQueue >= (int)RenderQueue.Transparent;
                 var skyMat = new Material(_unlitShader)
                 {
                     name = (src != null ? src.name : geomName) + "_Sky",
-                    renderQueue = (int)RenderQueue.Background + 100
+                    renderQueue = (int)RenderQueue.Background + (isTransparent ? 120 : 100)
                 };
                 if (src != null)
                 {
@@ -198,6 +234,13 @@ namespace SWBF2VR.Loader
                     if (baseTex != null) skyMat.SetTexture("_BaseMap", baseTex);
                     if (src.HasProperty("_BaseColor")) skyMat.SetColor("_BaseColor", src.GetColor("_BaseColor"));
                     if (src.HasProperty("_Cull")) skyMat.SetFloat("_Cull", 0f); // Render sky domes double-sided
+                    if (isTransparent)
+                    {
+                        skyMat.SetFloat("_Surface", 1f);
+                        skyMat.SetFloat("_SrcBlend", src.HasProperty("_SrcBlend") ? src.GetFloat("_SrcBlend") : (float)BlendMode.SrcAlpha);
+                        skyMat.SetFloat("_DstBlend", src.HasProperty("_DstBlend") ? src.GetFloat("_DstBlend") : (float)BlendMode.OneMinusSrcAlpha);
+                        skyMat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                    }
                 }
                 skyMat.SetFloat("_ZWrite", 0f);
                 skyMat.SetFloat("_Fog", 0f);
@@ -206,6 +249,91 @@ namespace SWBF2VR.Loader
             }
             mr.sharedMaterials = skyMats;
             SkyMeshCount++;
+        }
+
+        private void BuildProceduralStarfield(Transform skyRoot)
+        {
+            const int starCount = 480;
+            const float radius = 4200f;
+
+            var mesh = new Mesh { name = "SpaceStarfield" };
+            var verts = new Vector3[starCount * 4];
+            var colors = new Color[starCount * 4];
+            var tris = new int[starCount * 6];
+
+            var rng = new System.Random(1977);
+            for (int i = 0; i < starCount; i++)
+            {
+                // Uniform random direction on unit sphere
+                double u = rng.NextDouble() * 2.0 - 1.0;
+                double theta = rng.NextDouble() * Math.PI * 2.0;
+                double s = Math.Sqrt(Math.Max(0.0, 1.0 - u * u));
+                Vector3 dir = new Vector3((float)(s * Math.Cos(theta)), (float)u, (float)(s * Math.Sin(theta)));
+
+                Vector3 center = dir * radius;
+                Vector3 up = Mathf.Abs(dir.y) > 0.95f ? Vector3.right : Vector3.up;
+                Vector3 right = Vector3.Cross(up, dir).normalized;
+                Vector3 quadUp = Vector3.Cross(dir, right).normalized;
+
+                float size = (float)(4.5 + rng.NextDouble() * 11.5);
+                int v = i * 4;
+                verts[v + 0] = center - right * size - quadUp * size;
+                verts[v + 1] = center + right * size - quadUp * size;
+                verts[v + 2] = center + right * size + quadUp * size;
+                verts[v + 3] = center - right * size + quadUp * size;
+
+                float brightness = (float)(0.55 + rng.NextDouble() * 0.45);
+                double tint = rng.NextDouble();
+                Color c = tint < 0.15
+                    ? new Color(0.75f, 0.88f, 1.0f, 1f) * brightness
+                    : (tint < 0.25 ? new Color(1.0f, 0.92f, 0.78f, 1f) * brightness : Color.white * brightness);
+                colors[v + 0] = c;
+                colors[v + 1] = c;
+                colors[v + 2] = c;
+                colors[v + 3] = c;
+
+                int t = i * 6;
+                tris[t + 0] = v + 0;
+                tris[t + 1] = v + 2;
+                tris[t + 2] = v + 1;
+                tris[t + 3] = v + 0;
+                tris[t + 4] = v + 3;
+                tris[t + 5] = v + 2;
+            }
+
+            mesh.vertices = verts;
+            mesh.colors = colors;
+            mesh.triangles = tris;
+            mesh.bounds = new Bounds(Vector3.zero, Vector3.one * (radius * 2.2f));
+
+            var go = new GameObject("Space_Starfield");
+            go.transform.SetParent(skyRoot, false);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.shadowCastingMode = ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+
+            Shader starShader = Shader.Find("Sprites/Default") ?? _unlitShader;
+            var starMat = new Material(starShader)
+            {
+                name = "SpaceStarfield_Mat",
+                renderQueue = (int)RenderQueue.Background + 50
+            };
+            if (starMat.HasProperty("_ZWrite")) starMat.SetFloat("_ZWrite", 0f);
+            if (starMat.HasProperty("_Cull")) starMat.SetFloat("_Cull", 0f);
+            _skyMaterials.Add(starMat);
+            mr.sharedMaterial = starMat;
+        }
+
+        private static void ApplyCameraSkyClear(CameraClearFlags flags, Color bgColor)
+        {
+            Camera[] cams = UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsSortMode.None);
+            for (int i = 0; i < cams.Length; i++)
+            {
+                if (cams[i] == null || cams[i].targetTexture != null) continue;
+                cams[i].clearFlags = flags;
+                cams[i].backgroundColor = bgColor;
+            }
         }
 
         private static void ParseLightingConfig(IntPtr cfgPtr)
@@ -326,17 +454,31 @@ namespace SWBF2VR.Loader
             return copy;
         }
 
-        private static void ApplyDefaultLighting()
+        private static void ApplyDefaultLighting(bool isSpaceMap)
         {
             RenderSettings.ambientMode = AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = new Color(0.55f, 0.65f, 0.80f);
-            RenderSettings.ambientEquatorColor = new Color(0.45f, 0.42f, 0.38f);
-            RenderSettings.ambientGroundColor = new Color(0.25f, 0.22f, 0.18f);
-            RenderSettings.fog = true;
-            RenderSettings.fogMode = FogMode.Linear;
-            RenderSettings.fogColor = new Color(0.76f, 0.72f, 0.65f);
-            RenderSettings.fogStartDistance = 120f;
-            RenderSettings.fogEndDistance = 420f;
+            if (isSpaceMap)
+            {
+                RenderSettings.ambientSkyColor = new Color(0.24f, 0.28f, 0.38f);
+                RenderSettings.ambientEquatorColor = new Color(0.18f, 0.20f, 0.26f);
+                RenderSettings.ambientGroundColor = new Color(0.12f, 0.13f, 0.16f);
+                RenderSettings.fog = false;
+                RenderSettings.skybox = null;
+                ApplyCameraSkyClear(CameraClearFlags.SolidColor, new Color(0.004f, 0.006f, 0.016f, 1f));
+            }
+            else
+            {
+                RenderSettings.ambientSkyColor = new Color(0.55f, 0.65f, 0.80f);
+                RenderSettings.ambientEquatorColor = new Color(0.45f, 0.42f, 0.38f);
+                RenderSettings.ambientGroundColor = new Color(0.25f, 0.22f, 0.18f);
+                RenderSettings.fog = true;
+                RenderSettings.fogMode = FogMode.Linear;
+                RenderSettings.fogColor = new Color(0.76f, 0.72f, 0.65f);
+                RenderSettings.fogStartDistance = 120f;
+                RenderSettings.fogEndDistance = 420f;
+                RenderSettings.skybox = _savedDefaultSkybox;
+                ApplyCameraSkyClear(_savedDefaultSkybox != null ? CameraClearFlags.Skybox : CameraClearFlags.SolidColor, RenderSettings.fogColor);
+            }
 
             Light sun = FindDirectionalLight();
             if (sun != null)

@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using SWBF2VR.Core;
 using SWBF2VR.Loader;
+using SWBF2VR.Vehicles;
 
 namespace SWBF2VR.Conquest
 {
@@ -28,6 +29,7 @@ namespace SWBF2VR.Conquest
         public VRPlayerRig PlayerRig;
         public BlasterBoltPool BoltPool;
         public VRBlasterSystem BlasterSystem;
+        public VehicleManager Vehicles;
 
         [Header("Match Settings")]
         public int BotsPerTeam = 8;
@@ -99,6 +101,7 @@ namespace SWBF2VR.Conquest
             if (PlayerRig == null) PlayerRig = FindFirstObjectByType<VRPlayerRig>();
             if (BoltPool == null) BoltPool = FindFirstObjectByType<BlasterBoltPool>();
             if (BlasterSystem == null) BlasterSystem = FindFirstObjectByType<VRBlasterSystem>();
+            if (Vehicles == null) Vehicles = FindFirstObjectByType<VehicleManager>();
 
             ResolveActiveEra(world.WorldName);
             BlasterSystem?.EquipDefaultWeaponForFaction(Team1Faction);
@@ -152,6 +155,7 @@ namespace SWBF2VR.Conquest
             }
 
             RecountCommandPosts();
+            Vehicles?.SpawnVehiclesForWorld(world, ActiveEra);
             Debug.Log($"[SWBF2VR] Conquest started on '{world.WorldName}' ({ActiveEra}: {Team1Faction} vs {Team2Faction}): {_commandPosts.Count} Command Posts, {BotsPerTeam}v{BotsPerTeam} bots.");
         }
 
@@ -488,6 +492,12 @@ namespace SWBF2VR.Conquest
         public void DamagePlayer(float amount)
         {
             if (_matchOver) return;
+            // Vehicle hull absorbs incoming fire while the player is piloting inside a cockpit
+            if (PlayerRig != null && PlayerRig.IsInVehicle && PlayerRig.ActiveVehicle != null)
+            {
+                PlayerRig.ActiveVehicle.ApplyDamage(amount, PlayerRig.ActiveVehicle.transform.position, attackerTeam: 2);
+                return;
+            }
             PlayerHealth -= amount;
             _lastPlayerDamageTime = Time.time;
             PlayerHitFlashAlpha = 0.65f;
@@ -595,6 +605,7 @@ namespace SWBF2VR.Conquest
 
         public void ClearMatch()
         {
+            Vehicles?.ClearVehicles();
             _commandPosts.Clear();
             _team1Bots.Clear();
             _team2Bots.Clear();

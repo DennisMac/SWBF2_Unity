@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.XR;
+using SWBF2VR.Vehicles;
 
 namespace SWBF2VR.Core
 {
@@ -18,6 +19,9 @@ namespace SWBF2VR.Core
         public Transform LeftHand;
         public Transform RightHand;
         public bool FreezeMovement { get; set; }
+        public bool IsInVehicle => ActiveVehicle != null;
+        public VRVehicleController ActiveVehicle { get; private set; }
+        private bool _vehicleAllowsPitch;
 
         [Header("Locomotion")]
         public float MoveSpeed = 6.5f;
@@ -140,7 +144,45 @@ namespace SWBF2VR.Core
 
         public void ResetToSpawn()
         {
+            if (IsInVehicle && ActiveVehicle != null)
+            {
+                ActiveVehicle.ExitVehicle(forceImmediate: true);
+            }
             TeleportTo(_lastSpawnPosition, _lastSpawnRotation);
+        }
+
+        public void EnterVehicle(VRVehicleController vehicle, Transform seatAnchor, bool allowPitch)
+        {
+            ActiveVehicle = vehicle;
+            _vehicleAllowsPitch = allowPitch;
+            _verticalVelocity = 0f;
+            if (_cc != null) _cc.enabled = false;
+            SyncToVehicleSeat(seatAnchor);
+        }
+
+        public void SyncToVehicleSeat(Transform seatAnchor)
+        {
+            if (seatAnchor == null) return;
+            Vector3 euler = seatAnchor.rotation.eulerAngles;
+            float pitch = _vehicleAllowsPitch ? Mathf.DeltaAngle(0f, euler.x) * 0.45f : 0f;
+            transform.rotation = Quaternion.Euler(pitch, euler.y, 0f);
+
+            if (!IsXrActive() && PlayerCamera != null)
+            {
+                PlayerCamera.transform.localRotation = Quaternion.identity;
+            }
+
+            Vector3 eyeOffsetWorld = PlayerCamera != null
+                ? (PlayerCamera.transform.position - transform.position)
+                : new Vector3(0f, DesktopEyeHeight, 0f);
+            transform.position = seatAnchor.position - eyeOffsetWorld;
+        }
+
+        public void ExitVehicle(Vector3 exitPosition, Quaternion exitRotation)
+        {
+            ActiveVehicle = null;
+            _vehicleAllowsPitch = false;
+            TeleportTo(exitPosition, exitRotation);
         }
 
         private void Update()
@@ -153,6 +195,13 @@ namespace SWBF2VR.Core
             }
 
             bool xrActive = IsXrActive();
+            if (IsInVehicle)
+            {
+                // Vehicle controller drives transform/cockpit sync; keep XR hands tracking for menu laser
+                if (xrActive) UpdateXrHands();
+                _verticalVelocity = 0f;
+                return;
+            }
             if (FreezeMovement)
             {
                 // Freeze player in place (zero gravity) while VR Menu is open so menu buttons are always steady & clickable
@@ -329,8 +378,6 @@ namespace SWBF2VR.Core
             {
                 left.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primary2DAxis, out move);
                 left.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primary2DAxisClick, out sprinting);
-                if (left.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primaryButton, out bool xBtn) && xBtn)
-                    jump = true;
             }
 
             var right = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
@@ -338,6 +385,8 @@ namespace SWBF2VR.Core
             {
                 if (right.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primary2DAxis, out Vector2 rightStick))
                     turnX = rightStick.x;
+                if (right.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primaryButton, out bool aBtn) && aBtn)
+                    jump = true;
                 if (right.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primary2DAxisClick, out bool rStickClick) && rStickClick)
                     jump = true;
             }

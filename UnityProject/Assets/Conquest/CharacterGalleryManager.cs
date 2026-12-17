@@ -183,13 +183,16 @@ namespace SWBF2VR.Conquest
             var right = InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.RightHand);
             if (right.isValid)
             {
-                right.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primaryButton, out nextAnim);   // Right A
                 right.TryGetFeatureValue(UnityEngine.XR.CommonUsages.secondaryButton, out cycleSpeed); // Right B
             }
             var left = InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.LeftHand);
-            if (left.isValid && left.TryGetFeatureValue(UnityEngine.XR.CommonUsages.trigger, out float lt))
+            if (left.isValid)
             {
-                toggleWeap = lt > 0.65f; // Left Trigger
+                left.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primaryButton, out nextAnim); // Left X
+                if (left.TryGetFeatureValue(UnityEngine.XR.CommonUsages.trigger, out float lt))
+                {
+                    toggleWeap = lt > 0.65f; // Left Trigger
+                }
             }
 
             if (Keyboard.current != null)
@@ -371,7 +374,7 @@ namespace SWBF2VR.Conquest
             string weapStr = ShowWeapons ? "ON" : "OFF";
             _bannerText.text =
                 $"CHARACTER & ANIMATION GALLERY  |  Anim: {CurrentAnimMode}  |  Speed: {speedStr}  |  Weapons: {weapStr}\n" +
-                "VR: Right A = Next Anim  |  Right B = Slow/Pause  |  Left Trigger = Weapons  |  Left Y = Map Menu\n" +
+                "VR: Left X = Next Anim  |  Right B = Slow/Pause  |  Left Trigger = Weapons  |  Right A = Jump  |  Left Y = Map Menu\n" +
                 "Desktop: N / RightArrow = Next Anim  |  P = Slow/Pause  |  T = Weapons  |  Tab = Map Menu";
 
             // Update per-character bone match stats after 1 frame / immediately

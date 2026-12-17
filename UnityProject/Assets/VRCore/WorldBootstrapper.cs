@@ -6,6 +6,7 @@ using UnityEngine.InputSystem;
 using SWBF2VR.Conquest;
 using SWBF2VR.Loader;
 using SWBF2VR.UI;
+using SWBF2VR.Vehicles;
 
 namespace SWBF2VR.Core
 {
@@ -35,12 +36,20 @@ namespace SWBF2VR.Core
         private SwbfMusicStreamer _musicStreamer;
         private QuestPerformanceOptimizer _perfOptimizer;
         private CharacterGalleryManager _gallery;
+        private VehicleGalleryManager _vehicleGallery;
+        private QuestWifiFileServer _wifiServer;
+        private VehicleManager _vehicles;
+        private GameObject _missingDataPanel;
+        private TextMesh _missingDataText;
         private readonly List<string> _discoveredMaps = new List<string>();
         private int _currentMapIndex = -1;
 
         public SwbfMusicStreamer MusicStreamer => _musicStreamer;
         public QuestPerformanceOptimizer PerfOptimizer => _perfOptimizer;
         public CharacterGalleryManager Gallery => _gallery;
+        public VehicleGalleryManager VehicleGallery => _vehicleGallery;
+        public QuestWifiFileServer WifiServer => _wifiServer;
+        public VehicleManager Vehicles => _vehicles;
 
         private void Start()
         {
@@ -65,16 +74,23 @@ namespace SWBF2VR.Core
             }
 
             string lvlRoot = _config.GetLvlPcRoot();
-            if (string.IsNullOrWhiteSpace(lvlRoot) || !Directory.Exists(lvlRoot))
+            if (!LocalConfig.IsValidLvlPcDir(lvlRoot))
             {
                 string expected = Path.Combine(Application.persistentDataPath, "GameData", "data", "_lvl_pc");
-                Debug.LogError($"[SWBF2VR] SWBF2 _lvl_pc directory not found: '{lvlRoot}'. Expected on Quest: '{expected}'.");
-                ShowMissingDataNotice(expected);
+                Debug.LogError($"[SWBF2VR] SWBF2 _lvl_pc directory not found: '{lvlRoot}'. Starting Wi-Fi setup server -> '{expected}'.");
+                StartWifiSetupMode(expected);
                 return;
             }
 
             DiscoverMaps(lvlRoot);
             EnsureVrSystems();
+
+            // Load weapon, faction & vehicle arsenal BEFORE initial map load so vehicles/bots spawn on Frame 1
+            VRBlasterSystem blasterSys = FindFirstObjectByType<VRBlasterSystem>();
+            if (blasterSys != null && blasterSys.Arsenal == null)
+            {
+                blasterSys.ReloadArsenal(lvlRoot);
+            }
 
             string initialMap = _config.defaultMapLvl;
             string initialMapFull = string.IsNullOrWhiteSpace(initialMap)
@@ -88,15 +104,86 @@ namespace SWBF2VR.Core
 
             if (string.IsNullOrWhiteSpace(initialMap))
             {
-                ShowMissingDataNotice(lvlRoot);
+                StartWifiSetupMode(lvlRoot);
                 return;
             }
 
             LoadMap(initialMap);
         }
 
+        private void EnsureWifiServer()
+        {
+            if (_wifiServer != null) return;
+            var srvGo = new GameObject("Quest Wi-Fi File Server");
+            _wifiServer = srvGo.AddComponent<QuestWifiFileServer>();
+            _wifiServer.OnLaunchRequested += HandleWifiLaunchRequested;
+        }
+
+        public void ToggleWifiFileServer()
+        {
+            EnsureWifiServer();
+            if (_wifiServer.IsRunning)
+            {
+                _wifiServer.StopServer();
+            }
+            else
+            {
+                _wifiServer.StartServer(8080);
+            }
+        }
+
+        private void StartWifiSetupMode(string expectedLvlPath)
+        {
+            EnsureWifiServer();
+            _wifiServer.StartServer(8080);
+            ShowMissingDataNotice(expectedLvlPath);
+        }
+
+        private void HandleWifiLaunchRequested()
+        {
+            if (_missingDataPanel != null)
+            {
+                Destroy(_missingDataPanel);
+                _missingDataPanel = null;
+                _missingDataText = null;
+            }
+            if (PlayerRig != null)
+            {
+                PlayerRig.FreezeMovement = false;
+            }
+
+            _config = LocalConfig.Load();
+            string lvlRoot = _config.GetLvlPcRoot();
+            if (!LocalConfig.IsValidLvlPcDir(lvlRoot))
+            {
+                StartWifiSetupMode(Path.Combine(Application.persistentDataPath, "GameData", "data", "_lvl_pc"));
+                return;
+            }
+
+            DiscoverMaps(lvlRoot);
+            EnsureVrSystems();
+
+            VRBlasterSystem blaster = FindFirstObjectByType<VRBlasterSystem>();
+            blaster?.ReloadArsenal(lvlRoot);
+            _musicStreamer?.InitializeMusic(lvlRoot);
+
+            string map = _config.defaultMapLvl;
+            string mapFull = string.IsNullOrWhiteSpace(map)
+                ? string.Empty
+                : Path.Combine(lvlRoot, map.Replace('/', Path.DirectorySeparatorChar));
+            if ((string.IsNullOrWhiteSpace(map) || !File.Exists(mapFull)) && _discoveredMaps.Count > 0)
+            {
+                map = _discoveredMaps[0];
+            }
+            if (!string.IsNullOrWhiteSpace(map))
+            {
+                LoadMap(map);
+            }
+        }
+
         private void ShowMissingDataNotice(string expectedLvlPath)
         {
+            if (_missingDataPanel != null) Destroy(_missingDataPanel);
             if (PlayerRig == null) PlayerRig = FindFirstObjectByType<VRPlayerRig>();
             if (PlayerRig != null)
             {
@@ -117,10 +204,11 @@ namespace SWBF2VR.Core
             var panel = new GameObject("SWBF2_MissingDataNotice");
             panel.transform.position = camPos + forward * 2.2f;
             panel.transform.rotation = Quaternion.LookRotation(forward, Vector3.up);
+            _missingDataPanel = panel;
 
             var bg = GameObject.CreatePrimitive(PrimitiveType.Quad);
             bg.transform.SetParent(panel.transform, false);
-            bg.transform.localScale = new Vector3(2.4f, 1.2f, 1f);
+            bg.transform.localScale = new Vector3(2.6f, 1.35f, 1f);
             Destroy(bg.GetComponent<Collider>());
             Shader unlit = Shader.Find("Universal Render Pipeline/Unlit")
                 ?? Shader.Find("Sprites/Default")
@@ -141,10 +229,21 @@ namespace SWBF2VR.Core
             tm.alignment = TextAlignment.Center;
             tm.fontSize = 36;
             tm.color = Color.white;
-            tm.text = "ClassicFrontVR - Retail Game Files Needed\n\n" +
-                      "Copy your legal SWBF2 (2005) _lvl_pc files to:\n" +
-                      expectedLvlPath + "\n\n" +
-                      "On PC, run: Scripts\\InstallToQuest.ps1";
+            _missingDataText = tm;
+            UpdateMissingDataNoticeText(expectedLvlPath);
+        }
+
+        private void UpdateMissingDataNoticeText(string expectedLvlPath)
+        {
+            if (_missingDataText == null) return;
+            string url = _wifiServer != null && _wifiServer.IsRunning ? _wifiServer.ServerUrl : "(Wi-Fi unavailable)";
+            string status = _wifiServer != null ? _wifiServer.StatusSummary : string.Empty;
+            _missingDataText.text =
+                "BF2XR - Wi-Fi Game File Setup\n\n" +
+                "1. On your PC (same Wi-Fi), open in any browser:\n" +
+                url + "\n\n" +
+                "2. Select your SWBF2 (2005) _lvl_pc folder & Upload\n" +
+                status;
         }
 
         private void EnsureVrSystems()
@@ -181,6 +280,17 @@ namespace SWBF2VR.Core
                 blaster.BoltPool = boltPool;
             }
 
+            _vehicles = FindFirstObjectByType<VehicleManager>();
+            if (_vehicles == null)
+            {
+                var vehGo = new GameObject("Vehicle Manager");
+                _vehicles = vehGo.AddComponent<VehicleManager>();
+                _vehicles.PlayerRig = PlayerRig;
+                _vehicles.BoltPool = boltPool;
+                _vehicles.BlasterSystem = blaster;
+                _vehicles.MenuUI = menuUI;
+            }
+
             _conquest = FindFirstObjectByType<ConquestManager>();
             if (_conquest == null)
             {
@@ -189,7 +299,9 @@ namespace SWBF2VR.Core
                 _conquest.PlayerRig = PlayerRig;
                 _conquest.BoltPool = boltPool;
                 _conquest.BlasterSystem = blaster;
+                _conquest.Vehicles = _vehicles;
             }
+            _vehicles.Conquest = _conquest;
 
             VRWristHUD wristHud = FindFirstObjectByType<VRWristHUD>();
             if (wristHud == null)
@@ -223,10 +335,24 @@ namespace SWBF2VR.Core
                 _gallery.PlayerRig = PlayerRig;
                 _gallery.AutoBuildOnStart = false;
             }
+
+            _vehicleGallery = FindFirstObjectByType<VehicleGalleryManager>();
+            if (_vehicleGallery == null)
+            {
+                var vGalGo = new GameObject("Vehicle Gallery Manager");
+                _vehicleGallery = vGalGo.AddComponent<VehicleGalleryManager>();
+                _vehicleGallery.PlayerRig = PlayerRig;
+                _vehicleGallery.Vehicles = _vehicles;
+            }
         }
 
         private void Update()
         {
+            if (_missingDataText != null && _wifiServer != null)
+            {
+                UpdateMissingDataNoticeText(string.Empty);
+            }
+
             Keyboard kb = Keyboard.current;
             if (kb == null || _discoveredMaps.Count == 0) return;
 
@@ -244,6 +370,7 @@ namespace SWBF2VR.Core
 
         public void LoadCharacterGallery()
         {
+            _vehicleGallery?.CloseGallery();
             _conquest?.ClearMatch();
             _currentWorld?.Dispose();
             _currentWorld = null;
@@ -261,11 +388,28 @@ namespace SWBF2VR.Core
             }
         }
 
+        public void LoadVehicleGallery()
+        {
+            _gallery?.CloseGallery();
+            _conquest?.ClearMatch();
+            _currentWorld?.Dispose();
+            _currentWorld = null;
+            _activeMapLvl = "Vehicle Gallery";
+            _loadedInstanceCount = 0;
+
+            VRBlasterSystem blaster = FindFirstObjectByType<VRBlasterSystem>();
+            if (_vehicleGallery != null && blaster != null && blaster.Arsenal != null)
+            {
+                _vehicleGallery.BuildGallery(blaster.Arsenal);
+            }
+        }
+
         public void LoadMap(string relativeLvlPath)
         {
             if (string.IsNullOrWhiteSpace(relativeLvlPath)) return;
 
             _gallery?.CloseGallery();
+            _vehicleGallery?.CloseGallery();
             _conquest?.ClearMatch();
             _currentWorld?.Dispose();
             _currentWorld = null;
@@ -282,6 +426,10 @@ namespace SWBF2VR.Core
 
                 if (PlayerRig != null)
                 {
+                    if (PlayerRig.PlayerCamera != null)
+                    {
+                        PlayerRig.PlayerCamera.farClipPlane = _currentWorld.IsSpaceMap ? 6500f : 2000f;
+                    }
                     PlayerRig.TeleportTo(_currentWorld.SuggestedSpawnPoint, _currentWorld.SuggestedSpawnRotation);
                 }
 

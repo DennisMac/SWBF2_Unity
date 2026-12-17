@@ -1,0 +1,34 @@
+BF2XR - Third-Party Licenses & Attribution
+==========================================
+
+BF2XR itself (all original C# scripts in UnityProject/Assets/) is released under
+the MIT License (see LICENSE in the repository root). When distributed together
+with LibSWBF2, the combined distributed binary is subject to the GNU General
+Public License v3.0 (GPL-3.0).
+
+--------------------------------------------------------------------------------
+1. LibSWBF2 (GPL-3.0)
+--------------------------------------------------------------------------------
+Project:  https://github.com/Ben1138/LibSWBF2
+Authors:  Ben1138 and LibSWBF2 contributors
+License:  GNU General Public License v3.0 (full text in Native/LibSWBF2/LICENSE)
+
+Modifications:
+  A small build & Android compatibility patch is applied at build time via
+  Scripts/libswbf2-msvc.patch (MSVC Windows headers & Android read-only root
+  Logger fix). Full source and build scripts (Scripts/BuildLibs.ps1 and
+  Scripts/BuildLibsAndroid.ps1) are included in the BF2XR repository.
+
+LibSWBF2 bundles third-party libraries under their respective licenses inside
+Native/LibSWBF2/thirdparty/ (including fmt and stb).
+
+--------------------------------------------------------------------------------
+2. Bring-Your-Own-Game (BYOG) Notice
+--------------------------------------------------------------------------------
+BF2XR contains ZERO copyrighted game assets (no .lvl, .bnk, models, textures,
+maps, audio, or music). Users must supply their own legally purchased PC copy
+of Star Wars: Battlefront II (Classic, 2005).
+
+BF2XR is an unofficial, free, non-commercial fan project and is not affiliated
+with, endorsed by, or sponsored by Lucasfilm Ltd., The Walt Disney Company,
+Electronic Arts, or Pandemic Studios.

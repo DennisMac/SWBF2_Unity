@@ -76,17 +76,47 @@ namespace SWBF2VR.Core
                 }
             }
 
-            LocalConfig cfg = LocalConfig.Load();
-            string lvlRoot = cfg.GetLvlPcRoot();
-            if (!string.IsNullOrEmpty(lvlRoot))
+            if (_arsenal != null)
             {
-                _arsenal = new WeaponArsenalLoader();
-                _arsenal.Load(lvlRoot);
-                BoltPool.SetAudioClips(_arsenal.ExplosionSound, _arsenal.ExplosionSounds, _arsenal.LaserImpactSounds);
+                if (_weaponMount == null) BuildWeaponMount();
+                return;
             }
 
-            BuildWeaponMount();
-            if (_arsenal != null && _arsenal.Weapons.Count > 0)
+            LocalConfig cfg = LocalConfig.Load();
+            string lvlRoot = cfg.GetLvlPcRoot();
+            if (LocalConfig.IsValidLvlPcDir(lvlRoot))
+            {
+                ReloadArsenal(lvlRoot);
+            }
+            else
+            {
+                BuildWeaponMount();
+            }
+        }
+
+        public void ReloadArsenal(string lvlRoot)
+        {
+            if (string.IsNullOrEmpty(lvlRoot) || !System.IO.Directory.Exists(lvlRoot)) return;
+
+            _arsenal?.Dispose();
+            _arsenal = new WeaponArsenalLoader();
+            _arsenal.Load(lvlRoot);
+            BoltPool?.SetAudioClips(_arsenal.ExplosionSound, _arsenal.ExplosionSounds, _arsenal.LaserImpactSounds);
+
+            if (_weaponMount == null)
+            {
+                BuildWeaponMount();
+            }
+            else if (_lightsaber != null)
+            {
+                Destroy(_lightsaber.gameObject);
+                var saberGo = new GameObject("VR_Lightsaber");
+                saberGo.transform.SetParent(_weaponMount.transform, false);
+                _lightsaber = saberGo.AddComponent<VRLightsaber>();
+                _lightsaber.Initialize(_arsenal, BoltPool);
+            }
+
+            if (_arsenal.Weapons.Count > 0)
             {
                 EquipWeapon(0, playSound: false);
             }
@@ -116,14 +146,14 @@ namespace SWBF2VR.Core
         {
             if (_activeWeapon == null || _weaponMount == null) return;
 
-            // Keep hands free for gallery animation controls while inspecting characters
+            // Keep hands free while inspecting characters in gallery or piloting a vehicle
             SWBF2VR.Conquest.CharacterGalleryManager gallery = FindFirstObjectByType<SWBF2VR.Conquest.CharacterGalleryManager>();
-            bool inGallery = gallery != null && gallery.IsGalleryActive;
-            if (_weaponMount.activeSelf == inGallery)
+            bool hideWeapons = (gallery != null && gallery.IsGalleryActive) || (PlayerRig != null && PlayerRig.IsInVehicle);
+            if (_weaponMount.activeSelf == hideWeapons)
             {
-                _weaponMount.SetActive(!inGallery);
+                _weaponMount.SetActive(!hideWeapons);
             }
-            if (inGallery) return;
+            if (hideWeapons) return;
 
             float dt = Time.deltaTime;
             _cooldown = Mathf.Max(0f, _cooldown - dt);
@@ -349,8 +379,12 @@ namespace SWBF2VR.Core
                 var right = InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.RightHand);
                 if (right.isValid)
                 {
-                    right.TryGetFeatureValue(UnityEngine.XR.CommonUsages.secondaryButton, out switchNow);
-                    right.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primaryButton, out reloadNow);
+                    right.TryGetFeatureValue(UnityEngine.XR.CommonUsages.secondaryButton, out switchNow); // Right B
+                }
+                var left = InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.LeftHand);
+                if (left.isValid)
+                {
+                    left.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primaryButton, out reloadNow); // Left X
                 }
             }
             else if (Keyboard.current != null)

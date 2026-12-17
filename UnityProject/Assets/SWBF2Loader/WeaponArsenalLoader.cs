@@ -35,6 +35,44 @@ namespace SWBF2VR.Loader
         public WeaponDefinition HeavyWeapon;
     }
 
+    public enum VehicleArchetype
+    {
+        SpeederBike,
+        HoverTank,
+        Walker,
+        Starfighter
+    }
+
+    public sealed class VehicleDefinition
+    {
+        public string Id;
+        public string DisplayName;
+        public VehicleArchetype Archetype;
+        public SwbfFaction Faction;
+        public ImportedModel Model;
+        public float MaxHealth;
+        public float MaxSpeed;
+        public float BoostSpeed;
+        public float TurnSpeed;
+        public float HoverHeight;
+        public Vector3 SeatLocalOffset;
+        public Vector3 ChaseLocalOffset;
+        public bool HasBakedChaseOffset;
+        public Vector3[] MuzzleLocalOffsets;
+        public Color PrimaryBoltColor;
+        public float PrimaryBoltSpeed;
+        public float PrimaryBoltLength;
+        public float PrimaryBoltRadius;
+        public float PrimaryShotDelay;
+        public float PrimaryDamage;
+        public bool HasSecondaryRockets;
+        public float SecondaryCooldown;
+        public AudioClip PrimaryFireSound;
+        public AudioClip SecondaryFireSound;
+        public AudioClip EngineLoopSound;
+        public AudioClip[] FootstepSounds;
+    }
+
     public sealed class WeaponDefinition
     {
         public string DisplayName;
@@ -130,10 +168,35 @@ namespace SWBF2VR.Loader
             "com_blg_commandpost_capture",
             "com_blg_commandpost_lost",
             "ui_menumove",
-            "ui_menuback"
+            "ui_menuback",
+            // Vehicle cannons, engine loops & walker footsteps
+            "wpn_spdrbike_blaster_fire",
+            "eng_speederbike_mid_lp",
+            "wpn_atst_headblaster_fire",
+            "eng_walker_mid_lp",
+            "atst_leg_up01",
+            "atst_leg_up02",
+            "wpn_ift_blaster_fire",
+            "wpn_ift_missile_fire",
+            "eng_interceptortank_mid_lp",
+            "wpn_aat_mainblaster_fire",
+            "wpn_aat_misslelauncher_fire",
+            "eng_aat_mid_lp",
+            "wpn_stap_blaster_fire",
+            "eng_stap_mid_lp",
+            "wpn_cmbtspdr_blaster_fire",
+            "eng_combatspeeder_mid_lp",
+            "wpn_snowspder_blaster_fire",
+            "eng_snowspeeder_mid_lp",
+            "wpn_tie_blaster_long",
+            "wpn_xwing_blaster_fire",
+            "wpn_jedistrftr_blaster_fire",
+            "wpn_drdfghtr_blaster_fire",
+            "eng_repgunship_mid_lp"
         };
 
         public List<WeaponDefinition> Weapons { get; } = new List<WeaponDefinition>();
+        public List<VehicleDefinition> Vehicles { get; } = new List<VehicleDefinition>();
         public ImportedModel GrenadeModel { get; private set; }
         public ImportedModel FriendlySoldierModel { get; private set; }
         public ImportedModel FriendlySniperModel { get; private set; }
@@ -186,31 +249,64 @@ namespace SWBF2VR.Loader
             ushort commonHandle = _session.QueueLvlRelative("common.lvl");
             ushort ingameHandle = _session.QueueLvlRelative("ingame.lvl");
 
-            // Load filtered sub-LVLs from all 4 SWBF2 factions (missing side LVLs are gracefully skipped)
+            // Load filtered infantry + complete iconic vehicle roster from all 4 SWBF2 factions
             _session.QueueLvlFiltered("side/imp.lvl", new[]
             {
                 "imp_inf_rifleman_desert",
                 "imp_inf_sniper",
                 "imp_inf_rocketeer",
-                "imp_inf_officer"
+                "imp_inf_officer",
+                "imp_hover_speederbike",
+                "imp_hover_fightertank",
+                "imp_walk_atst",
+                "imp_walk_atat",
+                "imp_fly_tiefighter_sc",
+                "imp_fly_tieinterceptor",
+                "imp_fly_tiebomber_sc",
+                "imp_fly_trooptrans"
             });
             _session.QueueLvlFiltered("side/rep.lvl", new[]
             {
                 "rep_inf_ep3_rifleman",
                 "rep_inf_ep3_sniper",
-                "rep_inf_ep3_rocketeer"
+                "rep_inf_ep3_rocketeer",
+                "rep_hover_barcspeeder",
+                "rep_hover_fightertank",
+                "rep_walk_oneman_atst",
+                "rep_walk_atte",
+                "rep_fly_anakinstarfighter_sc",
+                "rep_fly_arc170fighter_sc",
+                "rep_fly_arc170fighter_dome",
+                "rep_fly_vwing",
+                "rep_fly_gunship_sc"
             });
             _session.QueueLvlFiltered("side/all.lvl", new[]
             {
                 "all_inf_rifleman",
                 "all_inf_sniper",
-                "all_inf_rocketeer"
+                "all_inf_rocketeer",
+                "all_fly_snowspeeder",
+                "all_fly_xwing_sc",
+                "all_fly_ywing_sc",
+                "all_fly_awing",
+                "all_hover_combatspeeder",
+                "all_walk_tauntaun"
             });
             _session.QueueLvlFiltered("side/cis.lvl", new[]
             {
                 "cis_inf_rifleman",
                 "cis_inf_sniper",
-                "cis_inf_rocketeer"
+                "cis_inf_rocketeer",
+                "cis_hover_aat",
+                "cis_hover_stap",
+                "cis_tread_hailfire",
+                "cis_tread_snailtank",
+                "cis_walk_spider",
+                "cis_fly_droidfighter_sc",
+                "cis_fly_tridroidfighter",
+                "cis_fly_greviousfighter",
+                "cis_fly_droidgunship",
+                "cis_fly_maf"
             });
 
             _session.LoadQueuedBlocking();
@@ -437,11 +533,425 @@ namespace SWBF2VR.Loader
             EnemySoldierModel = impAssault;
             EnemySniperModel = impSniperM;
 
-            Debug.Log($"[SWBF2VR] WeaponArsenalLoader ready: {Weapons.Count} weapons | " +
+            LoadVehicles(impRifleSfx, repRifleSfx, allRifleSfx, cisRifleSfx, rocketSfx);
+
+            Debug.Log($"[SWBF2VR] WeaponArsenalLoader ready: {Weapons.Count} weapons, {Vehicles.Count} vehicles | " +
                       $"REP={(repAssault != null ? repAssault.Name : "Fallback")}, " +
                       $"CIS={(cisAssault != null ? cisAssault.Name : "Fallback")}, " +
                       $"REB={(allAssault != null ? allAssault.Name : "Fallback")}, " +
                       $"IMP={(impAssault != null ? impAssault.Name : "Fallback")}.");
+        }
+
+        private void LoadVehicles(AudioClip impRifleSfx, AudioClip repRifleSfx, AudioClip allRifleSfx, AudioClip cisRifleSfx, AudioClip rocketSfx)
+        {
+            AudioClip[] walkerSteps = _sounds.FindClips("atst_leg_up01", "atst_leg_up02");
+            AudioClip spdrFire = _sounds.FindFirstClip("wpn_spdrbike_blaster_fire") ?? impRifleSfx;
+            AudioClip spdrEng = _sounds.FindFirstClip("eng_speederbike_mid_lp");
+            AudioClip stapFire = _sounds.FindFirstClip("wpn_stap_blaster_fire") ?? cisRifleSfx;
+            AudioClip stapEng = _sounds.FindFirstClip("eng_stap_mid_lp") ?? spdrEng;
+            AudioClip iftFire = _sounds.FindFirstClip("wpn_ift_blaster_fire") ?? repRifleSfx;
+            AudioClip iftMsl = _sounds.FindFirstClip("wpn_ift_missile_fire") ?? rocketSfx;
+            AudioClip iftEng = _sounds.FindFirstClip("eng_interceptortank_mid_lp");
+            AudioClip aatFire = _sounds.FindFirstClip("wpn_aat_mainblaster_fire") ?? cisRifleSfx;
+            AudioClip aatMsl = _sounds.FindFirstClip("wpn_aat_misslelauncher_fire") ?? rocketSfx;
+            AudioClip aatEng = _sounds.FindFirstClip("eng_aat_mid_lp") ?? iftEng;
+            AudioClip cmbtFire = _sounds.FindFirstClip("wpn_cmbtspdr_blaster_fire") ?? allRifleSfx;
+            AudioClip cmbtEng = _sounds.FindFirstClip("eng_combatspeeder_mid_lp") ?? iftEng;
+            AudioClip atstFire = _sounds.FindFirstClip("wpn_atst_headblaster_fire") ?? impRifleSfx;
+            AudioClip walkEng = _sounds.FindFirstClip("eng_walker_mid_lp");
+            AudioClip snowFire = _sounds.FindFirstClip("wpn_snowspder_blaster_fire") ?? allRifleSfx;
+            AudioClip snowEng = _sounds.FindFirstClip("eng_snowspeeder_mid_lp") ?? spdrEng;
+            AudioClip tieFire = _sounds.FindFirstClip("wpn_tie_blaster_long") ?? impRifleSfx;
+            AudioClip xwingFire = _sounds.FindFirstClip("wpn_xwing_blaster_fire") ?? snowFire;
+            AudioClip jediFire = _sounds.FindFirstClip("wpn_jedistrftr_blaster_fire") ?? repRifleSfx;
+            AudioClip droidFtrFire = _sounds.FindFirstClip("wpn_drdfghtr_blaster_fire") ?? cisRifleSfx;
+            AudioClip gunshipEng = _sounds.FindFirstClip("eng_repgunship_mid_lp") ?? snowEng;
+
+            // === Speeder Bikes ===
+            TryAddVehicle("imp_hover_speederbike", "74-Z Speeder Bike", VehicleArchetype.SpeederBike, SwbfFaction.Empire,
+                new[] { "imp_hover_speederbike" }, maxHp: 320f, maxSpeed: 26f, boostSpeed: 40f, turnSpeed: 98f, hoverHeight: 1.05f,
+                boltColor: new Color(1.0f, 0.20f, 0.12f), boltSpeed: 165f, boltLen: 3.2f, boltRad: 0.045f, shotDelay: 0.14f, damage: 45f,
+                hasRockets: false, fireSfx: spdrFire, secondarySfx: null, engineSfx: spdrEng, stepSfx: null);
+
+            TryAddVehicle("rep_hover_barcspeeder", "Republic BARC Speeder", VehicleArchetype.SpeederBike, SwbfFaction.Republic,
+                new[] { "rep_hover_barcspeeder" }, maxHp: 340f, maxSpeed: 27f, boostSpeed: 42f, turnSpeed: 96f, hoverHeight: 1.0f,
+                boltColor: new Color(0.20f, 0.65f, 1.0f), boltSpeed: 170f, boltLen: 3.3f, boltRad: 0.045f, shotDelay: 0.14f, damage: 48f,
+                hasRockets: false, fireSfx: repRifleSfx, secondarySfx: null, engineSfx: spdrEng, stepSfx: null);
+
+            TryAddVehicle("cis_hover_stap", "CIS STAP Speeder", VehicleArchetype.SpeederBike, SwbfFaction.CIS,
+                new[] { "cis_hover_stap" }, maxHp: 280f, maxSpeed: 24f, boostSpeed: 36f, turnSpeed: 105f, hoverHeight: 0.95f,
+                boltColor: new Color(1.0f, 0.18f, 0.12f), boltSpeed: 165f, boltLen: 3.0f, boltRad: 0.045f, shotDelay: 0.14f, damage: 45f,
+                hasRockets: false, fireSfx: stapFire, secondarySfx: null, engineSfx: stapEng, stepSfx: null);
+
+            // === Hovertanks & Ground Armor ===
+            TryAddVehicle("rep_hover_fightertank", "TX-130 Fighter Tank", VehicleArchetype.HoverTank, SwbfFaction.Republic,
+                new[] { "rep_hover_fightertank" }, maxHp: 850f, maxSpeed: 18f, boostSpeed: 26f, turnSpeed: 72f, hoverHeight: 0.95f,
+                boltColor: new Color(0.20f, 0.65f, 1.0f), boltSpeed: 155f, boltLen: 4.2f, boltRad: 0.065f, shotDelay: 0.22f, damage: 75f,
+                hasRockets: true, fireSfx: iftFire, secondarySfx: iftMsl, engineSfx: iftEng, stepSfx: null);
+
+            TryAddVehicle("imp_hover_fightertank", "Imperial IFT-T Tank", VehicleArchetype.HoverTank, SwbfFaction.Empire,
+                new[] { "imp_hover_fightertank" }, maxHp: 850f, maxSpeed: 18f, boostSpeed: 26f, turnSpeed: 72f, hoverHeight: 0.95f,
+                boltColor: new Color(0.22f, 1.0f, 0.30f), boltSpeed: 155f, boltLen: 4.2f, boltRad: 0.065f, shotDelay: 0.22f, damage: 75f,
+                hasRockets: true, fireSfx: iftFire, secondarySfx: iftMsl, engineSfx: iftEng, stepSfx: null);
+
+            TryAddVehicle("all_hover_combatspeeder", "AAC-1 Rebel Tank", VehicleArchetype.HoverTank, SwbfFaction.Rebels,
+                new[] { "all_hover_tank" }, maxHp: 800f, maxSpeed: 17f, boostSpeed: 24f, turnSpeed: 70f, hoverHeight: 0.85f,
+                boltColor: new Color(1.0f, 0.26f, 0.14f), boltSpeed: 155f, boltLen: 4.0f, boltRad: 0.065f, shotDelay: 0.22f, damage: 75f,
+                hasRockets: true, fireSfx: cmbtFire, secondarySfx: rocketSfx, engineSfx: cmbtEng, stepSfx: null);
+
+            TryAddVehicle("cis_hover_aat", "CIS AAT Hovertank", VehicleArchetype.HoverTank, SwbfFaction.CIS,
+                new[] { "cis_hover_aat" }, maxHp: 900f, maxSpeed: 15f, boostSpeed: 21f, turnSpeed: 64f, hoverHeight: 0.90f,
+                boltColor: new Color(1.0f, 0.16f, 0.12f), boltSpeed: 150f, boltLen: 4.4f, boltRad: 0.075f, shotDelay: 0.26f, damage: 85f,
+                hasRockets: true, fireSfx: aatFire, secondarySfx: aatMsl, engineSfx: aatEng, stepSfx: null);
+
+            TryAddVehicle("cis_tread_hailfire", "CIS Hailfire Droid", VehicleArchetype.HoverTank, SwbfFaction.CIS,
+                new[] { "cis_tread_hailfire" }, maxHp: 680f, maxSpeed: 20f, boostSpeed: 28f, turnSpeed: 76f, hoverHeight: 0.12f,
+                boltColor: new Color(1.0f, 0.18f, 0.12f), boltSpeed: 155f, boltLen: 3.6f, boltRad: 0.06f, shotDelay: 0.18f, damage: 65f,
+                hasRockets: true, fireSfx: aatFire, secondarySfx: aatMsl, engineSfx: aatEng, stepSfx: null);
+
+            TryAddVehicle("cis_tread_snailtank", "CIS Snail Tank", VehicleArchetype.HoverTank, SwbfFaction.CIS,
+                new[] { "cis_tread_tank" }, maxHp: 1100f, maxSpeed: 14f, boostSpeed: 19f, turnSpeed: 56f, hoverHeight: 0.10f,
+                boltColor: new Color(1.0f, 0.16f, 0.12f), boltSpeed: 155f, boltLen: 4.6f, boltRad: 0.08f, shotDelay: 0.24f, damage: 90f,
+                hasRockets: true, fireSfx: aatFire, secondarySfx: aatMsl, engineSfx: aatEng, stepSfx: null);
+
+            // === Walkers & Mounts ===
+            TryAddVehicle("imp_walk_atst", "Imperial AT-ST Walker", VehicleArchetype.Walker, SwbfFaction.Empire,
+                new[] { "imp_walk_atst" }, maxHp: 950f, maxSpeed: 11f, boostSpeed: 15f, turnSpeed: 58f, hoverHeight: 0.05f,
+                boltColor: new Color(0.25f, 1.0f, 0.32f), boltSpeed: 150f, boltLen: 4.5f, boltRad: 0.075f, shotDelay: 0.24f, damage: 85f,
+                hasRockets: true, fireSfx: atstFire, secondarySfx: rocketSfx, engineSfx: walkEng, stepSfx: walkerSteps);
+
+            TryAddVehicle("imp_walk_atat", "Imperial AT-AT Walker", VehicleArchetype.Walker, SwbfFaction.Empire,
+                new[] { "imp_walk_atat" }, maxHp: 3500f, maxSpeed: 7.5f, boostSpeed: 10f, turnSpeed: 32f, hoverHeight: 0.05f,
+                boltColor: new Color(1.0f, 0.16f, 0.12f), boltSpeed: 165f, boltLen: 6.0f, boltRad: 0.11f, shotDelay: 0.35f, damage: 135f,
+                hasRockets: true, fireSfx: atstFire, secondarySfx: rocketSfx, engineSfx: walkEng, stepSfx: walkerSteps);
+
+            TryAddVehicle("rep_walk_oneman_atst", "Republic AT-RT Walker", VehicleArchetype.Walker, SwbfFaction.Republic,
+                new[] { "rep_walk_oneman_atst" }, maxHp: 480f, maxSpeed: 15f, boostSpeed: 21f, turnSpeed: 84f, hoverHeight: 0.05f,
+                boltColor: new Color(0.20f, 0.65f, 1.0f), boltSpeed: 165f, boltLen: 3.6f, boltRad: 0.055f, shotDelay: 0.16f, damage: 55f,
+                hasRockets: false, fireSfx: repRifleSfx, secondarySfx: null, engineSfx: walkEng, stepSfx: walkerSteps);
+
+            TryAddVehicle("rep_walk_atte", "Republic AT-TE Walker", VehicleArchetype.Walker, SwbfFaction.Republic,
+                new[] { "rep_walk_atte" }, maxHp: 2200f, maxSpeed: 9.5f, boostSpeed: 13f, turnSpeed: 42f, hoverHeight: 0.05f,
+                boltColor: new Color(0.22f, 0.72f, 1.0f), boltSpeed: 160f, boltLen: 5.0f, boltRad: 0.09f, shotDelay: 0.28f, damage: 110f,
+                hasRockets: true, fireSfx: iftFire, secondarySfx: iftMsl, engineSfx: walkEng, stepSfx: walkerSteps);
+
+            TryAddVehicle("cis_walk_spider", "CIS Spider Walker", VehicleArchetype.Walker, SwbfFaction.CIS,
+                new[] { "cis_walk_spider" }, maxHp: 1150f, maxSpeed: 10.5f, boostSpeed: 14f, turnSpeed: 54f, hoverHeight: 0.05f,
+                boltColor: new Color(1.0f, 0.18f, 0.12f), boltSpeed: 155f, boltLen: 4.8f, boltRad: 0.085f, shotDelay: 0.30f, damage: 100f,
+                hasRockets: true, fireSfx: aatFire, secondarySfx: aatMsl, engineSfx: walkEng, stepSfx: walkerSteps);
+
+            TryAddVehicle("all_walk_tauntaun", "Hoth Tauntaun", VehicleArchetype.Walker, SwbfFaction.Rebels,
+                new[] { "all_walk_tauntaun" }, maxHp: 260f, maxSpeed: 17f, boostSpeed: 24f, turnSpeed: 96f, hoverHeight: 0.05f,
+                boltColor: new Color(1.0f, 0.28f, 0.14f), boltSpeed: 145f, boltLen: 2.6f, boltRad: 0.038f, shotDelay: 0.18f, damage: 40f,
+                hasRockets: false, fireSfx: allRifleSfx, secondarySfx: null, engineSfx: null, stepSfx: null);
+
+            // === Classic Trilogy Starfighters & Airspeeders ===
+            TryAddVehicle("all_fly_xwing", "X-Wing Starfighter", VehicleArchetype.Starfighter, SwbfFaction.Rebels,
+                new[] { "all_fly_xwing" }, maxHp: 580f, maxSpeed: 38f, boostSpeed: 60f, turnSpeed: 84f, hoverHeight: 2.2f,
+                boltColor: new Color(1.0f, 0.18f, 0.12f), boltSpeed: 210f, boltLen: 4.8f, boltRad: 0.065f, shotDelay: 0.14f, damage: 72f,
+                hasRockets: true, fireSfx: xwingFire, secondarySfx: rocketSfx, engineSfx: snowEng, stepSfx: null);
+
+            TryAddVehicle("all_fly_ywing", "Y-Wing Bomber", VehicleArchetype.Starfighter, SwbfFaction.Rebels,
+                new[] { "all_fly_ywing" }, maxHp: 760f, maxSpeed: 32f, boostSpeed: 50f, turnSpeed: 70f, hoverHeight: 2.4f,
+                boltColor: new Color(1.0f, 0.24f, 0.14f), boltSpeed: 195f, boltLen: 4.6f, boltRad: 0.07f, shotDelay: 0.18f, damage: 78f,
+                hasRockets: true, fireSfx: xwingFire, secondarySfx: rocketSfx, engineSfx: snowEng, stepSfx: null);
+
+            TryAddVehicle("all_fly_awing", "A-Wing Interceptor", VehicleArchetype.Starfighter, SwbfFaction.Rebels,
+                new[] { "all_fly_awing" }, maxHp: 440f, maxSpeed: 44f, boostSpeed: 68f, turnSpeed: 98f, hoverHeight: 2.2f,
+                boltColor: new Color(1.0f, 0.20f, 0.12f), boltSpeed: 220f, boltLen: 4.2f, boltRad: 0.055f, shotDelay: 0.11f, damage: 60f,
+                hasRockets: false, fireSfx: xwingFire, secondarySfx: null, engineSfx: snowEng, stepSfx: null);
+
+            TryAddVehicle("all_fly_snowspeeder", "T-47 Snowspeeder", VehicleArchetype.Starfighter, SwbfFaction.Rebels,
+                new[] { "all_fly_snowspeeder" }, maxHp: 520f, maxSpeed: 34f, boostSpeed: 54f, turnSpeed: 78f, hoverHeight: 2.2f,
+                boltColor: new Color(1.0f, 0.22f, 0.12f), boltSpeed: 190f, boltLen: 4.4f, boltRad: 0.065f, shotDelay: 0.16f, damage: 70f,
+                hasRockets: false, fireSfx: snowFire, secondarySfx: null, engineSfx: snowEng, stepSfx: null);
+
+            TryAddVehicle("imp_fly_tiefighter", "TIE Fighter", VehicleArchetype.Starfighter, SwbfFaction.Empire,
+                new[] { "imp_fly_tiefighter" }, maxHp: 440f, maxSpeed: 38f, boostSpeed: 60f, turnSpeed: 88f, hoverHeight: 2.6f,
+                boltColor: new Color(0.22f, 1.0f, 0.30f), boltSpeed: 210f, boltLen: 4.4f, boltRad: 0.06f, shotDelay: 0.14f, damage: 64f,
+                hasRockets: false, fireSfx: tieFire, secondarySfx: null, engineSfx: snowEng, stepSfx: null);
+
+            TryAddVehicle("imp_fly_tieinterceptor", "TIE Interceptor", VehicleArchetype.Starfighter, SwbfFaction.Empire,
+                new[] { "imp_fly_tieinterceptor" }, maxHp: 460f, maxSpeed: 42f, boostSpeed: 65f, turnSpeed: 94f, hoverHeight: 2.6f,
+                boltColor: new Color(0.22f, 1.0f, 0.30f), boltSpeed: 215f, boltLen: 4.6f, boltRad: 0.06f, shotDelay: 0.12f, damage: 66f,
+                hasRockets: false, fireSfx: tieFire, secondarySfx: null, engineSfx: snowEng, stepSfx: null);
+
+            TryAddVehicle("imp_fly_tiebomber", "TIE Bomber", VehicleArchetype.Starfighter, SwbfFaction.Empire,
+                new[] { "imp_fly_tiebomber" }, maxHp: 740f, maxSpeed: 32f, boostSpeed: 50f, turnSpeed: 70f, hoverHeight: 2.6f,
+                boltColor: new Color(0.22f, 1.0f, 0.30f), boltSpeed: 195f, boltLen: 4.6f, boltRad: 0.07f, shotDelay: 0.18f, damage: 76f,
+                hasRockets: true, fireSfx: tieFire, secondarySfx: rocketSfx, engineSfx: snowEng, stepSfx: null);
+
+            TryAddVehicle("imp_fly_trooptrans", "Imperial Landing Shuttle", VehicleArchetype.Starfighter, SwbfFaction.Empire,
+                new[] { "imp_fly_shuttleproto", "imp_fly_trooptrans" }, maxHp: 1100f, maxSpeed: 30f, boostSpeed: 46f, turnSpeed: 60f, hoverHeight: 3.0f,
+                boltColor: new Color(0.22f, 1.0f, 0.30f), boltSpeed: 195f, boltLen: 4.8f, boltRad: 0.075f, shotDelay: 0.20f, damage: 80f,
+                hasRockets: true, fireSfx: tieFire, secondarySfx: rocketSfx, engineSfx: gunshipEng, stepSfx: null);
+
+            // === Clone Wars Starfighters & Gunships ===
+            TryAddVehicle("rep_fly_anakinstarfighter", "Jedi Starfighter", VehicleArchetype.Starfighter, SwbfFaction.Republic,
+                new[] { "rep_fly_anakinstarfighter" }, maxHp: 520f, maxSpeed: 43f, boostSpeed: 66f, turnSpeed: 96f, hoverHeight: 2.2f,
+                boltColor: new Color(0.22f, 1.0f, 0.34f), boltSpeed: 220f, boltLen: 4.5f, boltRad: 0.06f, shotDelay: 0.12f, damage: 66f,
+                hasRockets: false, fireSfx: jediFire, secondarySfx: null, engineSfx: snowEng, stepSfx: null);
+
+            TryAddVehicle("rep_fly_arc170fighter", "ARC-170 Starfighter", VehicleArchetype.Starfighter, SwbfFaction.Republic,
+                new[] { "rep_fly_arc170fighter" }, maxHp: 720f, maxSpeed: 36f, boostSpeed: 56f, turnSpeed: 78f, hoverHeight: 2.5f,
+                boltColor: new Color(0.20f, 0.68f, 1.0f), boltSpeed: 205f, boltLen: 4.8f, boltRad: 0.07f, shotDelay: 0.15f, damage: 76f,
+                hasRockets: true, fireSfx: jediFire, secondarySfx: iftMsl, engineSfx: snowEng, stepSfx: null);
+
+            TryAddVehicle("rep_fly_vwing", "V-Wing Starfighter", VehicleArchetype.Starfighter, SwbfFaction.Republic,
+                new[] { "rep_fly_vwing" }, maxHp: 460f, maxSpeed: 42f, boostSpeed: 64f, turnSpeed: 94f, hoverHeight: 2.2f,
+                boltColor: new Color(0.20f, 0.68f, 1.0f), boltSpeed: 215f, boltLen: 4.2f, boltRad: 0.055f, shotDelay: 0.12f, damage: 62f,
+                hasRockets: false, fireSfx: jediFire, secondarySfx: null, engineSfx: snowEng, stepSfx: null);
+
+            TryAddVehicle("rep_fly_gunship", "LAAT/i Republic Gunship", VehicleArchetype.Starfighter, SwbfFaction.Republic,
+                new[] { "rep_la_at_gunship" }, maxHp: 1200f, maxSpeed: 30f, boostSpeed: 48f, turnSpeed: 64f, hoverHeight: 2.8f,
+                boltColor: new Color(0.22f, 1.0f, 0.34f), boltSpeed: 200f, boltLen: 5.0f, boltRad: 0.08f, shotDelay: 0.16f, damage: 82f,
+                hasRockets: true, fireSfx: jediFire, secondarySfx: iftMsl, engineSfx: gunshipEng, stepSfx: null);
+
+            TryAddVehicle("cis_fly_droidfighter", "Vulture Droid Fighter", VehicleArchetype.Starfighter, SwbfFaction.CIS,
+                new[] { "cis_fly_droidfighter" }, maxHp: 440f, maxSpeed: 40f, boostSpeed: 62f, turnSpeed: 92f, hoverHeight: 2.2f,
+                boltColor: new Color(1.0f, 0.18f, 0.12f), boltSpeed: 210f, boltLen: 4.3f, boltRad: 0.058f, shotDelay: 0.13f, damage: 62f,
+                hasRockets: false, fireSfx: droidFtrFire, secondarySfx: null, engineSfx: snowEng, stepSfx: null);
+
+            TryAddVehicle("cis_fly_tridroidfighter", "Droid Tri-Fighter", VehicleArchetype.Starfighter, SwbfFaction.CIS,
+                new[] { "cis_fly_tridroidfighter" }, maxHp: 480f, maxSpeed: 43f, boostSpeed: 66f, turnSpeed: 96f, hoverHeight: 2.4f,
+                boltColor: new Color(1.0f, 0.18f, 0.12f), boltSpeed: 215f, boltLen: 4.5f, boltRad: 0.06f, shotDelay: 0.11f, damage: 66f,
+                hasRockets: false, fireSfx: droidFtrFire, secondarySfx: null, engineSfx: snowEng, stepSfx: null);
+
+            TryAddVehicle("cis_fly_greviousfighter", "Grievous's Starfighter", VehicleArchetype.Starfighter, SwbfFaction.CIS,
+                new[] { "cis_fly_greviousfighter" }, maxHp: 620f, maxSpeed: 40f, boostSpeed: 62f, turnSpeed: 88f, hoverHeight: 2.2f,
+                boltColor: new Color(1.0f, 0.22f, 0.12f), boltSpeed: 215f, boltLen: 4.6f, boltRad: 0.065f, shotDelay: 0.13f, damage: 72f,
+                hasRockets: true, fireSfx: droidFtrFire, secondarySfx: aatMsl, engineSfx: snowEng, stepSfx: null);
+
+            TryAddVehicle("cis_fly_droidgunship", "CIS Droid Gunship", VehicleArchetype.Starfighter, SwbfFaction.CIS,
+                new[] { "cis_fly_droidgunship" }, maxHp: 1150f, maxSpeed: 30f, boostSpeed: 46f, turnSpeed: 62f, hoverHeight: 2.8f,
+                boltColor: new Color(1.0f, 0.16f, 0.12f), boltSpeed: 195f, boltLen: 4.8f, boltRad: 0.08f, shotDelay: 0.18f, damage: 82f,
+                hasRockets: true, fireSfx: droidFtrFire, secondarySfx: aatMsl, engineSfx: gunshipEng, stepSfx: null);
+
+            TryAddVehicle("cis_fly_maf", "CIS MAF Gunship", VehicleArchetype.Starfighter, SwbfFaction.CIS,
+                new[] { "cis_fly_maf" }, maxHp: 900f, maxSpeed: 32f, boostSpeed: 48f, turnSpeed: 68f, hoverHeight: 2.5f,
+                boltColor: new Color(1.0f, 0.18f, 0.12f), boltSpeed: 195f, boltLen: 4.6f, boltRad: 0.075f, shotDelay: 0.18f, damage: 78f,
+                hasRockets: true, fireSfx: droidFtrFire, secondarySfx: aatMsl, engineSfx: gunshipEng, stepSfx: null);
+        }
+
+        // Hand-tuned VR 1P Cockpit & 3P Chase camera positions (baked from Vehicle Gallery session)
+        private static readonly Dictionary<string, (Vector3 seat1P, Vector3 chase3P)> BakedVehicleCameras =
+            new Dictionary<string, (Vector3, Vector3)>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "rep_hover_barcspeeder",   (new Vector3(0f, 1.61f, -0.85f), new Vector3(0f, 2.78f, -4.60f)) },
+                { "imp_hover_speederbike",   (new Vector3(0f, 1.42f, -0.05f), new Vector3(0f, 2.59f, -4.60f)) },
+                { "cis_hover_stap",          (new Vector3(0f, 2.74f, -0.60f), new Vector3(0f, 3.76f, -4.60f)) },
+                { "all_fly_xwing",           (new Vector3(0f, 2.56f,  0.95f), new Vector3(0f, 5.66f, -10.50f)) },
+                { "all_fly_ywing",           (new Vector3(0f, 3.31f,  3.50f), new Vector3(0f, 5.61f, -10.50f)) },
+                { "all_fly_snowspeeder",     (new Vector3(0f, 1.08f, -0.03f), new Vector3(0f, 4.18f, -10.50f)) },
+                { "imp_fly_tiefighter",      (new Vector3(0f, 4.19f,  0.25f), new Vector3(0f, 11.19f, -10.50f)) },
+                { "imp_fly_tieinterceptor",  (new Vector3(0f, 2.71f,  0.61f), new Vector3(0f, 8.20f, -8.93f)) },
+                { "imp_fly_tiebomber",       (new Vector3(0f, 2.79f,  2.21f), new Vector3(0f, 8.14f, -10.50f)) },
+                { "imp_fly_trooptrans",      (new Vector3(0f, 4.60f,  2.25f), new Vector3(0f, 11.67f, -10.50f)) },
+                { "cis_tread_snailtank",     (new Vector3(0f, 4.50f,  0.15f), new Vector3(0f, 8.14f, -8.50f)) },
+                { "cis_tread_hailfire",      (new Vector3(0f, 5.49f,  0.15f), new Vector3(0f, 10.21f, -8.50f)) },
+                { "all_hover_combatspeeder", (new Vector3(0f, 2.11f,  0.11f), new Vector3(0f, 4.83f, -8.50f)) },
+                { "imp_hover_fightertank",   (new Vector3(0f, 2.92f, -2.75f), new Vector3(0f, 4.78f, -8.50f)) },
+                { "rep_hover_fightertank",   (new Vector3(0f, 2.80f, -2.80f), new Vector3(0f, 4.78f, -8.50f)) },
+                { "imp_walk_atst",           (new Vector3(0f, 7.06f,  1.57f), new Vector3(0f, 10.85f, -9.20f)) },
+                { "rep_walk_oneman_atst",    (new Vector3(0f, 4.57f, -0.73f), new Vector3(0f, 6.42f, -5.80f)) },
+                { "imp_walk_atat",           (new Vector3(0f, 20.72f, 3.75f), new Vector3(0f, 22.99f, -3.20f)) },
+                { "rep_fly_anakinstarfighter",(new Vector3(0f, 1.29f, -0.74f), new Vector3(0f, 4.24f, -10.50f)) },
+                { "rep_fly_arc170fighter",   (new Vector3(0f, 2.86f,  0.05f), new Vector3(0f, 6.08f, -10.50f)) },
+                { "rep_fly_gunship",         (new Vector3(0f, 5.21f,  3.55f), new Vector3(0f, 9.83f, -10.50f)) },
+                { "cis_fly_droidfighter",    (new Vector3(0f, 2.20f,  0.05f), new Vector3(0f, 5.40f, -10.50f)) }
+            };
+
+        private void TryAddVehicle(
+            string id, string displayName, VehicleArchetype archetype, SwbfFaction faction, string[] modelNames,
+            float maxHp, float maxSpeed, float boostSpeed, float turnSpeed, float hoverHeight,
+            Color boltColor, float boltSpeed, float boltLen, float boltRad, float shotDelay, float damage,
+            bool hasRockets, AudioClip fireSfx, AudioClip secondarySfx, AudioClip engineSfx, AudioClip[] stepSfx)
+        {
+            ImportedModel model = TryLoadFirstModel(modelNames);
+            if (model == null || model.RenderMesh == null) return;
+
+            Bounds b = model.RenderMesh.bounds;
+            float baseOffsetY = -b.min.y; // shifts mesh so bottom sits cleanly at local y = 0
+
+            Vector3 seatOffset;
+            Vector3[] muzzles;
+
+            switch (archetype)
+            {
+                case VehicleArchetype.SpeederBike:
+                {
+                    bool isStap = id.IndexOf("stap", StringComparison.OrdinalIgnoreCase) >= 0;
+                    seatOffset = isStap
+                        ? new Vector3(0f, b.size.y * 0.72f + 0.35f, -0.35f)
+                        : new Vector3(0f, b.size.y * 0.65f + 0.45f, -0.35f);
+                    float gunY = isStap ? b.size.y * 0.65f : b.size.y * 0.42f;
+                    muzzles = new[]
+                    {
+                        new Vector3(-0.18f, gunY, b.max.z + 0.25f),
+                        new Vector3(0.18f, gunY, b.max.z + 0.25f)
+                    };
+                    break;
+                }
+                case VehicleArchetype.Walker:
+                {
+                    bool isAtrt = id.IndexOf("oneman", StringComparison.OrdinalIgnoreCase) >= 0;
+                    seatOffset = isAtrt
+                        ? new Vector3(0f, b.size.y + 0.15f, -0.15f)
+                        : new Vector3(0f, b.size.y * 0.84f, 0.25f);
+                    float gunY = isAtrt ? b.size.y * 0.62f : b.size.y * 0.72f;
+                    float gunSpread = isAtrt ? 0.28f : 0.42f;
+                    muzzles = new[]
+                    {
+                        new Vector3(-gunSpread, gunY, b.max.z + 0.35f),
+                        new Vector3(gunSpread, gunY, b.max.z + 0.35f)
+                    };
+                    break;
+                }
+                case VehicleArchetype.Starfighter:
+                {
+                    bool isTie = id.IndexOf("tie", StringComparison.OrdinalIgnoreCase) >= 0;
+                    seatOffset = isTie
+                        ? new Vector3(0f, b.size.y * 0.50f, 0.25f)
+                        : new Vector3(0f, b.size.y * 0.78f + 0.18f, 0.05f);
+                    if (isTie)
+                    {
+                        muzzles = new[]
+                        {
+                            new Vector3(-b.extents.x * 0.88f, b.size.y * 0.72f, b.max.z + 0.2f),
+                            new Vector3(b.extents.x * 0.88f, b.size.y * 0.72f, b.max.z + 0.2f),
+                            new Vector3(-b.extents.x * 0.88f, b.size.y * 0.30f, b.max.z + 0.2f),
+                            new Vector3(b.extents.x * 0.88f, b.size.y * 0.30f, b.max.z + 0.2f)
+                        };
+                    }
+                    else
+                    {
+                        muzzles = new[]
+                        {
+                            new Vector3(-1.25f, b.size.y * 0.55f, b.max.z + 0.25f),
+                            new Vector3(1.25f, b.size.y * 0.55f, b.max.z + 0.25f)
+                        };
+                    }
+                    break;
+                }
+                default: // HoverTank
+                {
+                    seatOffset = new Vector3(0f, b.size.y + 0.18f, 0.15f);
+                    float spread = Mathf.Clamp(b.extents.x * 0.72f, 0.75f, 2.2f);
+                    muzzles = new[]
+                    {
+                        new Vector3(-spread, b.size.y * 0.45f, b.max.z + 0.3f),
+                        new Vector3(spread, b.size.y * 0.45f, b.max.z + 0.3f)
+                    };
+                    break;
+                }
+            }
+
+            Vector3 chaseOffset = Vector3.zero;
+            bool hasBakedChase = false;
+            if (BakedVehicleCameras.TryGetValue(id, out var bakedCam))
+            {
+                seatOffset = bakedCam.seat1P;
+                chaseOffset = bakedCam.chase3P;
+                hasBakedChase = true;
+            }
+
+            Vehicles.Add(new VehicleDefinition
+            {
+                Id = id,
+                DisplayName = displayName,
+                Archetype = archetype,
+                Faction = faction,
+                Model = model,
+                MaxHealth = maxHp,
+                MaxSpeed = maxSpeed,
+                BoostSpeed = boostSpeed,
+                TurnSpeed = turnSpeed,
+                HoverHeight = hoverHeight,
+                SeatLocalOffset = seatOffset,
+                ChaseLocalOffset = chaseOffset,
+                HasBakedChaseOffset = hasBakedChase,
+                MuzzleLocalOffsets = muzzles,
+                PrimaryBoltColor = boltColor,
+                PrimaryBoltSpeed = boltSpeed,
+                PrimaryBoltLength = boltLen,
+                PrimaryBoltRadius = boltRad,
+                PrimaryShotDelay = shotDelay,
+                PrimaryDamage = damage,
+                HasSecondaryRockets = hasRockets,
+                SecondaryCooldown = 1.8f,
+                PrimaryFireSound = fireSfx,
+                SecondaryFireSound = secondarySfx,
+                EngineLoopSound = engineSfx,
+                FootstepSounds = stepSfx
+            });
+            _ = baseOffsetY;
+        }
+
+        public VehicleDefinition FindVehicleById(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return null;
+            for (int i = 0; i < Vehicles.Count; i++)
+            {
+                if (string.Equals(Vehicles[i].Id, id, StringComparison.OrdinalIgnoreCase))
+                    return Vehicles[i];
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Maps any SWBF2 map com_item_vehicle_spawn class name (including variants like
+        /// imp_walk_atst_jungle, imp_walk_atst_snow, cis_walk_spider, all_walk_tauntaun, etc.)
+        /// to the best matching loaded VehicleDefinition.
+        /// </summary>
+        public VehicleDefinition ResolveVehicleForClassName(string className, SwbfEra era)
+        {
+            if (Vehicles.Count == 0) return null;
+            if (!string.IsNullOrWhiteSpace(className))
+            {
+                string lower = className.ToLowerInvariant();
+                VehicleDefinition exact = FindVehicleById(lower);
+                if (exact != null) return exact;
+
+                if (lower.Contains("snowspeeder")) return FindVehicleById("all_fly_snowspeeder") ?? Vehicles[0];
+                if (lower.Contains("xwing")) return FindVehicleById("all_fly_xwing") ?? FindVehicleById("all_fly_snowspeeder") ?? Vehicles[0];
+                if (lower.Contains("ywing")) return FindVehicleById("all_fly_ywing") ?? FindVehicleById("all_fly_xwing") ?? Vehicles[0];
+                if (lower.Contains("awing")) return FindVehicleById("all_fly_awing") ?? FindVehicleById("all_fly_xwing") ?? Vehicles[0];
+                if (lower.Contains("tiebomber")) return FindVehicleById("imp_fly_tiebomber") ?? FindVehicleById("imp_fly_tiefighter") ?? Vehicles[0];
+                if (lower.Contains("tieinterceptor")) return FindVehicleById("imp_fly_tieinterceptor") ?? FindVehicleById("imp_fly_tiefighter") ?? Vehicles[0];
+                if (lower.Contains("tiefighter")) return FindVehicleById("imp_fly_tiefighter") ?? FindVehicleById("imp_fly_tieinterceptor") ?? Vehicles[0];
+                if (lower.Contains("trooptrans") || lower.Contains("shuttle")) return FindVehicleById("imp_fly_trooptrans") ?? FindVehicleById("imp_fly_tiefighter") ?? Vehicles[0];
+                if (lower.Contains("jedifighter") || lower.Contains("anakin")) return FindVehicleById("rep_fly_anakinstarfighter") ?? FindVehicleById("rep_fly_vwing") ?? Vehicles[0];
+                if (lower.Contains("arc170")) return FindVehicleById("rep_fly_arc170fighter") ?? FindVehicleById("rep_fly_anakinstarfighter") ?? Vehicles[0];
+                if (lower.Contains("vwing")) return FindVehicleById("rep_fly_vwing") ?? FindVehicleById("rep_fly_anakinstarfighter") ?? Vehicles[0];
+                if (lower.Contains("rep_fly_gunship")) return FindVehicleById("rep_fly_gunship") ?? FindVehicleById("rep_fly_anakinstarfighter") ?? Vehicles[0];
+                if (lower.Contains("tridroid")) return FindVehicleById("cis_fly_tridroidfighter") ?? FindVehicleById("cis_fly_droidfighter") ?? Vehicles[0];
+                if (lower.Contains("grevious")) return FindVehicleById("cis_fly_greviousfighter") ?? FindVehicleById("cis_fly_droidfighter") ?? Vehicles[0];
+                if (lower.Contains("droidgunship")) return FindVehicleById("cis_fly_droidgunship") ?? FindVehicleById("cis_fly_droidfighter") ?? Vehicles[0];
+                if (lower.Contains("cis_fly_maf")) return FindVehicleById("cis_fly_maf") ?? FindVehicleById("cis_fly_droidgunship") ?? Vehicles[0];
+                if (lower.Contains("droidfighter")) return FindVehicleById("cis_fly_droidfighter") ?? FindVehicleById("cis_fly_tridroidfighter") ?? Vehicles[0];
+                if (lower.Contains("_fly_"))
+                {
+                    return (era == SwbfEra.CloneWars
+                        ? (FindVehicleById("rep_fly_anakinstarfighter") ?? FindVehicleById("cis_fly_droidfighter"))
+                        : (FindVehicleById("all_fly_xwing") ?? FindVehicleById("imp_fly_tiefighter"))) ?? Vehicles[0];
+                }
+                if (lower.Contains("barc")) return FindVehicleById("rep_hover_barcspeeder") ?? FindVehicleById("imp_hover_speederbike") ?? Vehicles[0];
+                if (lower.Contains("tauntaun")) return FindVehicleById("all_walk_tauntaun") ?? FindVehicleById("imp_hover_speederbike") ?? Vehicles[0];
+                if (lower.Contains("speederbike")) return FindVehicleById("imp_hover_speederbike") ?? FindVehicleById("rep_hover_barcspeeder") ?? Vehicles[0];
+                if (lower.Contains("stap")) return FindVehicleById("cis_hover_stap") ?? FindVehicleById("imp_hover_speederbike") ?? Vehicles[0];
+                if (lower.Contains("atat")) return FindVehicleById("imp_walk_atat") ?? FindVehicleById("imp_walk_atst") ?? Vehicles[0];
+                if (lower.Contains("atte")) return FindVehicleById("rep_walk_atte") ?? FindVehicleById("rep_walk_oneman_atst") ?? Vehicles[0];
+                if (lower.Contains("spider")) return FindVehicleById("cis_walk_spider") ?? FindVehicleById("imp_walk_atst") ?? Vehicles[0];
+                if (lower.Contains("oneman_atst") || lower.Contains("atrt")) return FindVehicleById("rep_walk_oneman_atst") ?? FindVehicleById("imp_walk_atst") ?? Vehicles[0];
+                if (lower.Contains("atst") || lower.Contains("walk_")) return FindVehicleById("imp_walk_atst") ?? FindVehicleById("rep_walk_oneman_atst") ?? Vehicles[0];
+                if (lower.Contains("hailfire")) return FindVehicleById("cis_tread_hailfire") ?? FindVehicleById("cis_hover_aat") ?? Vehicles[0];
+                if (lower.Contains("snail")) return FindVehicleById("cis_tread_snailtank") ?? FindVehicleById("cis_hover_aat") ?? Vehicles[0];
+                if (lower.Contains("aat")) return FindVehicleById("cis_hover_aat") ?? FindVehicleById("rep_hover_fightertank") ?? Vehicles[0];
+                if (lower.Contains("combatspeeder") || lower.Contains("all_hover")) return FindVehicleById("all_hover_combatspeeder") ?? FindVehicleById("rep_hover_fightertank") ?? Vehicles[0];
+                if (lower.Contains("imp_hover_fightertank")) return FindVehicleById("imp_hover_fightertank") ?? FindVehicleById("rep_hover_fightertank") ?? Vehicles[0];
+                if (lower.Contains("fightertank") || lower.Contains("hover_")) return FindVehicleById("rep_hover_fightertank") ?? FindVehicleById("all_hover_combatspeeder") ?? Vehicles[0];
+            }
+            return Vehicles[0];
         }
 
         public FactionLoadout GetFactionLoadout(SwbfFaction faction)
@@ -619,6 +1129,7 @@ namespace SWBF2VR.Loader
         public void Dispose()
         {
             Weapons.Clear();
+            Vehicles.Clear();
             _factions.Clear();
             GrenadeModel = null;
             FriendlySoldierModel = null;

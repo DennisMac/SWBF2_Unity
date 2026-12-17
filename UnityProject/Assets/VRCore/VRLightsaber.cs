@@ -72,7 +72,8 @@ namespace SWBF2VR.Core
         private bool _targetIgnited = true;
         private float _bladeExtend;
         private int _colorIndex;
-        private Vector3 _prevTipWorldPos;
+        private Transform _rigRoot;
+        private Vector3 _prevTipRigLocalPos;
         private float _swingSpeed;
         private float _swingSfxCooldown;
         private float _desktopSlashTimer;
@@ -92,6 +93,7 @@ namespace SWBF2VR.Core
             _arsenal = arsenal;
             _boltPool = boltPool;
             _handParent = transform.parent;
+            _rigRoot = transform.root;
             ForceEnergy = MaxForce;
             BuildVisuals();
             SetupAudio();
@@ -120,7 +122,8 @@ namespace SWBF2VR.Core
                     BlasterBoltPool.PlayOneShot3D(transform.position, _arsenal.SaberIgniteSound, 0.72f, 1.5f, 35f);
                 }
                 if (_humSource != null && !_humSource.isPlaying) _humSource.Play();
-                _prevTipWorldPos = GetBladeTipWorld();
+                _prevTipRigLocalPos = GetBladeTipRigLocal();
+                _swingSpeed = 0f;
             }
             else
             {
@@ -243,7 +246,10 @@ namespace SWBF2VR.Core
             {
                 transform.SetParent(_handParent, false);
                 transform.localPosition = Vector3.zero;
+                _rigRoot = transform.root;
             }
+            _prevTipRigLocalPos = GetBladeTipRigLocal();
+            _swingSpeed = 0f;
         }
 
         private void SpawnForceWaveVisual(Vector3 startPos, Vector3 forward)
@@ -319,6 +325,13 @@ namespace SWBF2VR.Core
         {
             if (_bladePivot == null) return transform.position + transform.forward * BladeLength;
             return _bladePivot.position + _bladePivot.forward * (BladeLength * _bladeExtend);
+        }
+
+        private Vector3 GetBladeTipRigLocal()
+        {
+            Vector3 worldTip = GetBladeTipWorld();
+            Transform reference = _rigRoot != null ? _rigRoot : (_handParent != null ? _handParent.root : null);
+            return reference != null ? reference.InverseTransformPoint(worldTip) : worldTip;
         }
 
         public void OnBoltDeflected(Vector3 contactPoint, bool xrActive)
@@ -407,14 +420,15 @@ namespace SWBF2VR.Core
                 transform.localRotation = Quaternion.Euler(-28f, -15f, -12f);
             }
 
-            // Track blade-tip swing velocity for dynamic hum pitch & authentic SWBF2 swing whooshes
-            Vector3 tipNow = GetBladeTipWorld();
-            float rawSpeed = dt > 1e-4f ? Vector3.Distance(tipNow, _prevTipWorldPos) / dt : 0f;
+            // Track blade-tip swing velocity in VR rig local space so running/sprinting/turning
+            // never triggers false swing whooshes — only actual hand swings (or throws/desktop slash).
+            Vector3 tipLocalNow = GetBladeTipRigLocal();
+            float rawSpeed = dt > 1e-4f ? Vector3.Distance(tipLocalNow, _prevTipRigLocalPos) / dt : 0f;
             _swingSpeed = Mathf.Lerp(_swingSpeed, rawSpeed, dt * 12f);
-            _prevTipWorldPos = tipNow;
+            _prevTipRigLocalPos = tipLocalNow;
 
             if (_swingSfxCooldown > 0f) _swingSfxCooldown -= dt;
-            if (IsIgnited && rawSpeed > 4.2f && _swingSfxCooldown <= 0f)
+            if (IsIgnited && rawSpeed > 4.6f && _swingSfxCooldown <= 0f)
             {
                 PlaySwingWhoosh();
                 _swingSfxCooldown = 0.28f;

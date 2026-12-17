@@ -15,9 +15,26 @@ namespace SWBF2VR.Loader
         public int InitialTeam;
     }
 
+    public struct VehicleSpawnInfo
+    {
+        public string Name;
+        public Vector3 Position;
+        public Quaternion Rotation;
+        public string ClassAllATK;
+        public string ClassAllDEF;
+        public string ClassImpATK;
+        public string ClassImpDEF;
+        public string ClassRepATK;
+        public string ClassRepDEF;
+        public string ClassCISATK;
+        public string ClassCISDEF;
+        public string ClassHisATK;
+    }
+
     public sealed class LoadedWorldResult : IDisposable
     {
         public string WorldName;
+        public bool IsSpaceMap;
         public GameObject RootObject;
         public Vector3 SuggestedSpawnPoint;
         public Quaternion SuggestedSpawnRotation;
@@ -25,6 +42,7 @@ namespace SWBF2VR.Loader
         public int CollisionPrimitiveCount;
         public int SkyMeshCount;
         public List<CommandPostInfo> CommandPosts = new List<CommandPostInfo>();
+        public List<VehicleSpawnInfo> VehicleSpawns = new List<VehicleSpawnInfo>();
         public NavMeshSurface NavMesh;
 
         private readonly LvlSession _session;
@@ -46,6 +64,7 @@ namespace SWBF2VR.Loader
         {
             if (RootObject != null)
             {
+                RootObject.SetActive(false);
                 if (Application.isPlaying) UnityEngine.Object.Destroy(RootObject);
                 else UnityEngine.Object.DestroyImmediate(RootObject);
                 RootObject = null;
@@ -72,13 +91,26 @@ namespace SWBF2VR.Loader
             var sky = new SkyAndLightImporter(meshes);
 
             // Base shared assets + target map
+            bool isSpaceMap = !string.IsNullOrEmpty(mapLvlRelativePath) &&
+                              (mapLvlRelativePath.StartsWith("spa/", StringComparison.OrdinalIgnoreCase) ||
+                               mapLvlRelativePath.StartsWith("spa\\", StringComparison.OrdinalIgnoreCase));
+
             session.QueueLvlRelative("core.lvl");
             session.QueueLvlRelative("common.lvl");
             ushort mapHandle = session.QueueLvlRelative(mapLvlRelativePath);
 
+            // Space maps store their planet, starfield & nebula skydomes in SPA/spa_sky.lvl
+            ushort spaceSkyHandle = ushort.MaxValue;
+            if (isSpaceMap)
+            {
+                string skySub = ResolveSpaceSkySubLvl(mapLvlRelativePath);
+                spaceSkyHandle = session.QueueLvlFiltered("SPA/spa_sky.lvl", new[] { skySub });
+            }
+
             session.LoadQueuedBlocking();
 
             IntPtr mapLevelPtr = session.GetLevel(mapHandle);
+            IntPtr spaceSkyLevelPtr = spaceSkyHandle != ushort.MaxValue ? session.GetLevel(spaceSkyHandle) : IntPtr.Zero;
             if (mapLevelPtr == IntPtr.Zero)
             {
                 sky.Dispose();
@@ -99,6 +131,7 @@ namespace SWBF2VR.Loader
             var result = new LoadedWorldResult(session, textures, meshes, terrain, sky)
             {
                 WorldName = mapLvlRelativePath,
+                IsSpaceMap = isSpaceMap,
                 RootObject = root,
                 SuggestedSpawnPoint = new Vector3(0f, 5f, 0f),
                 SuggestedSpawnRotation = Quaternion.identity
@@ -205,11 +238,51 @@ namespace SWBF2VR.Loader
                                 });
                             }
                         }
+                        else if (ecName.IndexOf("vehicle_spawn", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            // Deduplicate overlapping pads across CON/CTF/1Flag world layers
+                            bool dupPad = false;
+                            for (int vIdx = 0; vIdx < result.VehicleSpawns.Count; vIdx++)
+                            {
+                                if (Vector3.SqrMagnitude(result.VehicleSpawns[vIdx].Position - pos) < 36f)
+                                {
+                                    dupPad = true;
+                                    break;
+                                }
+                            }
+                            if (!dupPad)
+                            {
+                                result.VehicleSpawns.Add(new VehicleSpawnInfo
+                                {
+                                    Name = string.IsNullOrEmpty(instName) ? $"VehPad_{result.VehicleSpawns.Count + 1}" : instName,
+                                    Position = pos,
+                                    Rotation = rot,
+                                    ClassAllATK = ResolveProperty(instPtr, ecPtr, "ClassAllATK"),
+                                    ClassAllDEF = ResolveProperty(instPtr, ecPtr, "ClassAllDEF"),
+                                    ClassImpATK = ResolveProperty(instPtr, ecPtr, "ClassImpATK"),
+                                    ClassImpDEF = ResolveProperty(instPtr, ecPtr, "ClassImpDEF"),
+                                    ClassRepATK = ResolveProperty(instPtr, ecPtr, "ClassRepATK"),
+                                    ClassRepDEF = ResolveProperty(instPtr, ecPtr, "ClassRepDEF"),
+                                    ClassCISATK = ResolveProperty(instPtr, ecPtr, "ClassCISATK"),
+                                    ClassCISDEF = ResolveProperty(instPtr, ecPtr, "ClassCISDEF"),
+                                    ClassHisATK = ResolveProperty(instPtr, ecPtr, "ClassHisATK")
+                                });
+                            }
+                        }
                         else if (ecName.IndexOf("healthrecharge", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                  ecName.IndexOf("weaponrecharge", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                  ecName.IndexOf("ammo", StringComparison.OrdinalIgnoreCase) >= 0)
                         {
                             secondarySpawnCandidates.Add((pos, rot));
+                        }
+
+                        // On Space maps, animated capital-ship sliding doors (e.g. cis_fedcruiser_door1, spa1_prop_impdoor)
+                        // default to shut without SWBF2 door scripts — keep them open so players can walk from CPs into the hangar.
+                        if (isSpaceMap &&
+                            ecName.IndexOf("door", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                            ecName.IndexOf("doorwaysign", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            continue;
                         }
 
                         string geomName = ResolveProperty(instPtr, ecPtr, "GeometryName");
@@ -235,7 +308,14 @@ namespace SWBF2VR.Loader
                         var mr = go.AddComponent<MeshRenderer>();
                         mr.sharedMaterials = model.Materials;
 
-                        if (loadCollisionMeshes)
+                        // Hangar containment forcefields (e.g. imp_cap_stardestroyer_shield, cis_fedcruiser_shield_blue)
+                        // must remain visually intact while allowing starfighters to fly straight out into space.
+                        bool isHangarForcefield =
+                            ecName.IndexOf("shield", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                            ecName.IndexOf("shieldgen", StringComparison.OrdinalIgnoreCase) < 0 &&
+                            ecName.IndexOf("destruct", StringComparison.OrdinalIgnoreCase) < 0;
+
+                        if (loadCollisionMeshes && !isHangarForcefield)
                         {
                             if (model.SoldierCollisionMesh != null && model.SoldierCollisionMesh.vertexCount >= 3)
                             {
@@ -324,9 +404,16 @@ namespace SWBF2VR.Loader
                 // 3. Import Skydome & Map Lighting once per map
                 if (!string.IsNullOrEmpty(skyName) && result.SkyMeshCount == 0)
                 {
-                    sky.ImportSkyAndLighting(mapLevelPtr, skyName, root.transform);
+                    sky.ImportSkyAndLighting(mapLevelPtr, skyName, root.transform, isSpaceMap, spaceSkyLevelPtr);
                     result.SkyMeshCount = sky.SkyMeshCount;
                 }
+            }
+
+            // Ensure space maps always configure dark space sky/no-fog even if skyName was empty
+            if (isSpaceMap && result.SkyMeshCount == 0)
+            {
+                sky.ImportSkyAndLighting(mapLevelPtr, "space", root.transform, isSpaceMap: true, spaceSkyLevelPtr: spaceSkyLevelPtr);
+                result.SkyMeshCount = sky.SkyMeshCount;
             }
 
             // Resolve a verified grounded spawn point (raycasting from just 1.8m above the candidate
@@ -433,6 +520,20 @@ namespace SWBF2VR.Loader
             }
 
             return false;
+        }
+
+        private static string ResolveSpaceSkySubLvl(string mapLvlRelativePath)
+        {
+            string lower = (mapLvlRelativePath ?? string.Empty).ToLowerInvariant();
+            if (lower.Contains("spa1")) return "yav";
+            if (lower.Contains("spa2")) return "cor";
+            if (lower.Contains("spa3")) return "kas";
+            if (lower.Contains("spa6")) return "myg";
+            if (lower.Contains("spa7")) return "fel";
+            if (lower.Contains("spa8")) return "hot";
+            if (lower.Contains("spa9")) return "tat";
+            if (lower.Contains("spa5")) return "pol";
+            return "yav";
         }
 
         private static string ResolveProperty(IntPtr instPtr, IntPtr ecPtr, string propName)

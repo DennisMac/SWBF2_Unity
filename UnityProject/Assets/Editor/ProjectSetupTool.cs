@@ -37,7 +37,7 @@ namespace SWBF2VR.Editor
         private const string MainScenePath = "Assets/Scenes/MainVR.unity";
         private const string GalleryScenePath = "Assets/Scenes/CharacterGallery.unity";
         private const string AndroidPluginAssetPath = "Assets/Plugins/Android/arm64-v8a/libSWBF2.so";
-        public const string QuestPackageId = "com.ClassicFrontVR.ClassicFrontVR";
+        public const string QuestPackageId = "com.BF2XR.BF2XR";
 
         [MenuItem("SWBF2 VR/Setup Project & MainVR Scene")]
         public static void SetupAll()
@@ -45,6 +45,9 @@ namespace SWBF2VR.Editor
             EnsureFolder(SettingsDir);
             EnsureFolder(ScenesDir);
 
+            // Use Direct3D 11 on Windows PCVR: avoids Unity 6 D3D12 + Oculus d3d11on12 Render Thread crashes
+            PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.StandaloneWindows64, false);
+            PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneWindows64, new[] { GraphicsDeviceType.Direct3D11 });
             ConfigurePlayerSettings();
             SetupUrpPipeline();
             ConfigureRuntimeShadersForBuilds();
@@ -53,6 +56,84 @@ namespace SWBF2VR.Editor
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
             Debug.Log("[SWBF2VR] Project setup complete! Open Assets/Scenes/MainVR.unity and press Play.");
+        }
+
+        [MenuItem("SWBF2 VR/Log Saved Vehicle Camera Offsets")]
+        public static void LogSavedVehicleCameraOffsets()
+        {
+            string[] vehicleIds =
+            {
+                "imp_hover_speederbike",
+                "rep_hover_barcspeeder",
+                "cis_hover_stap",
+                "rep_hover_fightertank",
+                "imp_hover_fightertank",
+                "all_hover_combatspeeder",
+                "cis_hover_aat",
+                "cis_tread_hailfire",
+                "cis_tread_snailtank",
+                "imp_walk_atst",
+                "imp_walk_atat",
+                "rep_walk_oneman_atst",
+                "rep_walk_atte",
+                "cis_walk_spider",
+                "all_walk_tauntaun",
+                "all_fly_xwing",
+                "all_fly_ywing",
+                "all_fly_awing",
+                "all_fly_snowspeeder",
+                "imp_fly_tiefighter",
+                "imp_fly_tieinterceptor",
+                "imp_fly_tiebomber",
+                "imp_fly_trooptrans",
+                "rep_fly_anakinstarfighter",
+                "rep_fly_arc170fighter",
+                "rep_fly_vwing",
+                "rep_fly_gunship",
+                "cis_fly_droidfighter",
+                "cis_fly_tridroidfighter",
+                "cis_fly_greviousfighter",
+                "cis_fly_droidgunship",
+                "cis_fly_maf"
+            };
+
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("=== BF2XR Saved Vehicle Camera Offsets ===");
+            int customCount = 0;
+
+            foreach (string id in vehicleIds)
+            {
+                string k1 = $"CFVR_VehCam_{id}_1P";
+                string k3 = $"CFVR_VehCam_{id}_3P";
+                string f1 = $"CFVR_VehCamFinal_{id}_1P";
+                string f3 = $"CFVR_VehCamFinal_{id}_3P";
+
+                bool has1 = PlayerPrefs.HasKey(k1 + "_Y");
+                bool has3 = PlayerPrefs.HasKey(k3 + "_Y");
+                if (!has1 && !has3) continue;
+
+                customCount++;
+                Vector3 d1 = new Vector3(PlayerPrefs.GetFloat(k1 + "_X", 0f), PlayerPrefs.GetFloat(k1 + "_Y", 0f), PlayerPrefs.GetFloat(k1 + "_Z", 0f));
+                Vector3 d3 = new Vector3(PlayerPrefs.GetFloat(k3 + "_X", 0f), PlayerPrefs.GetFloat(k3 + "_Y", 0f), PlayerPrefs.GetFloat(k3 + "_Z", 0f));
+
+                string final1Str = PlayerPrefs.HasKey(f1 + "_Y")
+                    ? $"({PlayerPrefs.GetFloat(f1 + "_X", 0f):F2}, {PlayerPrefs.GetFloat(f1 + "_Y", 0f):F2}, {PlayerPrefs.GetFloat(f1 + "_Z", 0f):F2})"
+                    : "n/a";
+                string final3Str = PlayerPrefs.HasKey(f3 + "_Y")
+                    ? $"({PlayerPrefs.GetFloat(f3 + "_X", 0f):F2}, {PlayerPrefs.GetFloat(f3 + "_Y", 0f):F2}, {PlayerPrefs.GetFloat(f3 + "_Z", 0f):F2})"
+                    : "n/a";
+
+                sb.AppendLine($"{id}: 1P={final1Str} (delta {d1.y:+0.00;-0.00;0.00}Y, {d1.z:+0.00;-0.00;0.00}Z) | 3P={final3Str} (delta {d3.y:+0.00;-0.00;0.00}Y, {d3.z:+0.00;-0.00;0.00}Z)");
+            }
+
+            if (customCount == 0)
+            {
+                sb.AppendLine("(No custom vehicle camera offsets saved yet. Board a vehicle, hold Left X + Sticks or use I/K/J/L, then release/exit.)");
+            }
+
+            string report = sb.ToString();
+            GUIUtility.systemCopyBuffer = report;
+            Debug.Log(report + "\n[Copied to clipboard! Paste directly to bake these into defaults.]");
         }
 
         [MenuItem("SWBF2 VR/Setup Character Gallery Scene")]
@@ -124,6 +205,9 @@ namespace SWBF2VR.Editor
                 EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Standalone, BuildTarget.StandaloneWindows64);
             }
 
+            // Use Direct3D 11 on Windows PCVR: avoids Unity 6 D3D12 + Oculus d3d11on12 Render Thread crashes
+            PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.StandaloneWindows64, false);
+            PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneWindows64, new[] { GraphicsDeviceType.Direct3D11 });
             ConfigurePlayerSettings();
 
             if (EditorBuildSettings.TryGetConfigObject(XRGeneralSettings.k_SettingsKey, out XRGeneralSettingsPerBuildTarget xrPerTarget))
@@ -192,6 +276,9 @@ namespace SWBF2VR.Editor
             EnsureFolder(SettingsDir);
             EnsureFolder(ScenesDir);
 
+            // Use Direct3D 11 on Windows PCVR: avoids Unity 6 D3D12 + Oculus d3d11on12 Render Thread crashes
+            PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.StandaloneWindows64, false);
+            PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneWindows64, new[] { GraphicsDeviceType.Direct3D11 });
             ConfigurePlayerSettings();
             SetupUrpPipeline();
             ConfigureRuntimeShadersForBuilds();
@@ -205,7 +292,8 @@ namespace SWBF2VR.Editor
             PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.Android, false);
             PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, new[] { GraphicsDeviceType.Vulkan });
             PlayerSettings.defaultInterfaceOrientation = UIOrientation.LandscapeLeft;
-            PlayerSettings.Android.forceInternetPermission = false;
+            // Required so the built-in LAN Wi-Fi Game File Transfer server (port 8080) works on Meta Quest
+            PlayerSettings.Android.forceInternetPermission = true;
 
             // Android / Quest requires single Active Input Handling: Input System Package (New) = 1
             Object playerSettingsObj = AssetDatabase.LoadAssetAtPath<Object>("ProjectSettings/ProjectSettings.asset");
@@ -357,7 +445,7 @@ namespace SWBF2VR.Editor
                 new EditorBuildSettingsScene(MainScenePath, true)
             };
 
-            string apkPath = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "..", "Builds", "Quest", "ClassicFrontVR.apk"));
+            string apkPath = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "..", "Builds", "Quest", "BF2XR.apk"));
             Directory.CreateDirectory(Path.GetDirectoryName(apkPath));
 
             var options = new BuildPlayerOptions
@@ -557,8 +645,8 @@ namespace SWBF2VR.Editor
 
         private static void ConfigurePlayerSettings()
         {
-            PlayerSettings.companyName = "ClassicFrontVR";
-            PlayerSettings.productName = "ClassicFrontVR";
+            PlayerSettings.companyName = "BF2XR";
+            PlayerSettings.productName = "BF2XR";
             PlayerSettings.colorSpace = ColorSpace.Linear;
             PlayerSettings.stereoRenderingPath = StereoRenderingPath.Instancing;
         }
@@ -722,12 +810,17 @@ namespace SWBF2VR.Editor
     /// Ensures runtime-loaded shaders (TerrainURP, URP Lit/Unlit/Simple Lit) are never stripped
     /// even when building via Unity's built-in File -> Build And Run.
     /// </summary>
-    public sealed class ClassicFrontBuildPreprocessor : IPreprocessBuildWithReport
+    public sealed class BF2XRBuildPreprocessor : IPreprocessBuildWithReport
     {
         public int callbackOrder => -100;
 
         public void OnPreprocessBuild(BuildReport report)
         {
+            if (report.summary.platform == BuildTarget.StandaloneWindows64)
+            {
+                PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.StandaloneWindows64, false);
+                PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneWindows64, new[] { GraphicsDeviceType.Direct3D11 });
+            }
             ProjectSetupTool.ConfigureRuntimeShadersForBuilds();
             AssetDatabase.SaveAssets();
         }

@@ -73,6 +73,8 @@ namespace SWBF2VR.UI
         private MenuButtonEntry _eraBtn;
         private MenuButtonEntry _musicBtn;
         private MenuButtonEntry _perfBtn;
+        private MenuButtonEntry _wifiBtn;
+        private MenuButtonEntry _spawnVehicleBtn;
         private VRBlasterSystem _blasterSystem;
         private readonly List<MenuButtonEntry> _mapButtons = new List<MenuButtonEntry>();
         private readonly List<MenuButtonEntry> _allButtons = new List<MenuButtonEntry>();
@@ -192,7 +194,10 @@ namespace SWBF2VR.UI
             {
                 string current = string.IsNullOrEmpty(Bootstrapper.ActiveMapLvl) ? "None" : GetDisplayName(Bootstrapper.ActiveMapLvl);
                 string matchTag = (Conquest != null && !string.IsNullOrEmpty(Conquest.MatchStatus)) ? $"  [{Conquest.MatchStatus}]" : "";
-                _headerText.text = $"CLASSICFRONT VR  |  {current}{matchTag}";
+                string wifiTag = (Bootstrapper.WifiServer != null && Bootstrapper.WifiServer.IsRunning)
+                    ? $"  |  Wi-Fi: {Bootstrapper.WifiServer.ServerUrl}"
+                    : "";
+                _headerText.text = $"BF2XR  |  {current}{matchTag}{wifiTag}";
             }
             if (_pageText != null)
             {
@@ -241,6 +246,16 @@ namespace SWBF2VR.UI
             if (_perfBtn != null && Bootstrapper != null && Bootstrapper.PerfOptimizer != null)
             {
                 _perfBtn.Label.text = Bootstrapper.PerfOptimizer.ShadowsEnabled ? "Shadows: ON" : "Shadows: OFF";
+            }
+            if (_wifiBtn != null && Bootstrapper != null)
+            {
+                bool running = Bootstrapper.WifiServer != null && Bootstrapper.WifiServer.IsRunning;
+                _wifiBtn.Label.text = running ? "Wi-Fi: ON" : "Wi-Fi Files";
+                _wifiBtn.Bg.color = running ? BtnActive : BtnNormal;
+            }
+            if (_spawnVehicleBtn != null && Bootstrapper != null && Bootstrapper.Vehicles != null)
+            {
+                _spawnVehicleBtn.Label.text = $"Spawn: {Bootstrapper.Vehicles.NextMenuVehicleName}";
             }
 
             if (PlayerRig != null)
@@ -357,11 +372,11 @@ namespace SWBF2VR.UI
             bg.color = PanelBg;
 
             // Header bar
-            _headerText = CreateText(_menuRoot.transform, "Header", "CLASSICFRONT VR", 26, TextAnchor.MiddleLeft,
+            _headerText = CreateText(_menuRoot.transform, "Header", "BF2XR", 26, TextAnchor.MiddleLeft,
                 new Vector2(0f, 275f), new Vector2(860f, 48f), AccentCyan);
 
-            CreateText(_menuRoot.transform, "Hint", "Right B: Weapons/Saber | Left Trig: Grenade or Force Push | Right Grip (Saber): Saber Throw | Left X: Jump/Force Leap",
-                15, TextAnchor.MiddleLeft, new Vector2(0f, 232f), new Vector2(860f, 28f), new Color(0.75f, 0.85f, 0.95f));
+            CreateText(_menuRoot.transform, "Hint", "Right A: Jump | Right B: Weapons | Left X: Reload | Left Grip: Board/Exit Vehicle | Left Trig: Grenade/Force/Boost",
+                14, TextAnchor.MiddleLeft, new Vector2(0f, 232f), new Vector2(860f, 28f), new Color(0.75f, 0.85f, 0.95f));
 
             // 3x4 Map Grid (12 buttons)
             const int cols = 3;
@@ -383,23 +398,38 @@ namespace SWBF2VR.UI
                 }
             }
 
-            // Pagination & Character Gallery row
-            CreateButton(_menuRoot.transform, "PrevPageBtn", "< Prev Maps", new Vector2(-344f, -150f), new Vector2(160f, 42f), 16, () =>
+            // Pagination, Spawn Vehicle, Vehicle Gallery, Character Gallery & Wi-Fi File Transfer row
+            CreateButton(_menuRoot.transform, "PrevPageBtn", "< Prev", new Vector2(-396f, -150f), new Vector2(78f, 42f), 13, () =>
             {
                 _pageIndex--;
                 RefreshMenuState();
             });
-            _pageText = CreateText(_menuRoot.transform, "PageText", "Page 1 / 1", 17, TextAnchor.MiddleCenter,
-                new Vector2(-110f, -150f), new Vector2(260f, 40f), Color.white);
-            CreateButton(_menuRoot.transform, "NextPageBtn", "Next Maps >", new Vector2(126f, -150f), new Vector2(160f, 42f), 16, () =>
+            _pageText = CreateText(_menuRoot.transform, "PageText", "1 / 1", 13, TextAnchor.MiddleCenter,
+                new Vector2(-312f, -150f), new Vector2(80f, 40f), Color.white);
+            CreateButton(_menuRoot.transform, "NextPageBtn", "Next >", new Vector2(-228f, -150f), new Vector2(78f, 42f), 13, () =>
             {
                 _pageIndex++;
                 RefreshMenuState();
             });
-            CreateButton(_menuRoot.transform, "CharGalleryBtn", "Char Gallery", new Vector2(334f, -150f), new Vector2(180f, 42f), 16, () =>
+            _spawnVehicleBtn = CreateButton(_menuRoot.transform, "SpawnVehicleBtn", "Spawn Vehicle", new Vector2(-86f, -150f), new Vector2(192f, 42f), 12, () =>
+            {
+                Bootstrapper?.Vehicles?.SpawnNextVehicleInFrontOfPlayer();
+                SetMenuOpen(false);
+            });
+            CreateButton(_menuRoot.transform, "VehGalleryBtn", "Veh Gallery", new Vector2(80f, -150f), new Vector2(128f, 42f), 13, () =>
+            {
+                Bootstrapper?.LoadVehicleGallery();
+                SetMenuOpen(false);
+            });
+            CreateButton(_menuRoot.transform, "CharGalleryBtn", "Char Gallery", new Vector2(216f, -150f), new Vector2(132f, 42f), 13, () =>
             {
                 Bootstrapper?.LoadCharacterGallery();
                 SetMenuOpen(false);
+            });
+            _wifiBtn = CreateButton(_menuRoot.transform, "WifiFilesBtn", "Wi-Fi Files", new Vector2(360f, -150f), new Vector2(140f, 42f), 13, () =>
+            {
+                Bootstrapper?.ToggleWifiFileServer();
+                RefreshMenuState();
             });
 
             // Match, Era & Audio control row (5 buttons evenly spaced)

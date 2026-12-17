@@ -3,6 +3,7 @@ using UnityEngine;
 using UnityEngine.Rendering;
 using SWBF2VR.Conquest;
 using SWBF2VR.Loader;
+using SWBF2VR.Vehicles;
 
 namespace SWBF2VR.Core
 {
@@ -309,6 +310,13 @@ namespace SWBF2VR.Core
                         continue;
                     }
 
+                    VRVehicleController hitVehicle = hit.collider.GetComponentInParent<VRVehicleController>();
+                    if (hitVehicle != null && hitVehicle.IsOccupied && bolt.OwnerTeam == 1)
+                    {
+                        bolt.Go.transform.position = pos + step;
+                        continue;
+                    }
+
                     if (bolt.IsExplosive)
                     {
                         TriggerExplosion(hit.point + hit.normal * 0.15f, bolt.OwnerTeam, bolt.FromPlayer, 7.5f, 160f);
@@ -318,6 +326,10 @@ namespace SWBF2VR.Core
                         if (hitBot != null)
                         {
                             hitBot.ApplyDamage(bolt.Damage, hit.point, bolt.Velocity.normalized, bolt.OwnerTeam, bolt.FromPlayer);
+                        }
+                        else if (hitVehicle != null)
+                        {
+                            hitVehicle.ApplyDamage(bolt.Damage, hit.point, bolt.OwnerTeam);
                         }
                         else if (hitPlayer != null && bolt.OwnerTeam == 2)
                         {
@@ -443,24 +455,36 @@ namespace SWBF2VR.Core
             c2 = p2 + d2 * t;
         }
 
-        private void TriggerExplosion(Vector3 pos, int ownerTeam, bool fromPlayer, float radius, float maxDamage)
+        public void TriggerExplosion(Vector3 pos, int ownerTeam, bool fromPlayer, float radius, float maxDamage)
         {
             SpawnImpactFlash(pos, new Color(1.0f, 0.52f, 0.12f), 5.2f, 0.48f, withLight: true);
             SpawnImpactFlash(pos, new Color(1.0f, 0.92f, 0.65f), 2.8f, 0.25f, withLight: false);
 
-            // Radial splash damage to enemy bots
+            // Radial splash damage to enemy bots & vehicles
             Collider[] hits = Physics.OverlapSphere(pos, radius, ~0, QueryTriggerInteraction.Ignore);
             var damagedBots = new HashSet<SoldierBot>();
+            var damagedVehicles = new HashSet<VRVehicleController>();
             for (int i = 0; i < hits.Length; i++)
             {
                 SoldierBot bot = hits[i].GetComponentInParent<SoldierBot>();
-                if (bot == null || !bot.IsAlive || bot.Team == ownerTeam || !damagedBots.Add(bot)) continue;
+                if (bot != null && bot.IsAlive && bot.Team != ownerTeam && damagedBots.Add(bot))
+                {
+                    float d = Vector3.Distance(pos, bot.GetTargetAimPoint());
+                    float falloff = Mathf.Clamp01(1f - (d / radius));
+                    float dmg = maxDamage * Mathf.Lerp(0.25f, 1f, falloff);
+                    Vector3 dir = (bot.transform.position - pos).normalized;
+                    bot.ApplyDamage(dmg, bot.transform.position + Vector3.up * 0.9f, dir, ownerTeam, fromPlayer);
+                    continue;
+                }
 
-                float d = Vector3.Distance(pos, bot.GetTargetAimPoint());
-                float falloff = Mathf.Clamp01(1f - (d / radius));
-                float dmg = maxDamage * Mathf.Lerp(0.25f, 1f, falloff);
-                Vector3 dir = (bot.transform.position - pos).normalized;
-                bot.ApplyDamage(dmg, bot.transform.position + Vector3.up * 0.9f, dir, ownerTeam, fromPlayer);
+                VRVehicleController veh = hits[i].GetComponentInParent<VRVehicleController>();
+                if (veh != null && veh.IsAlive && damagedVehicles.Add(veh))
+                {
+                    if (veh.IsOccupied && ownerTeam == 1) continue;
+                    float d = Vector3.Distance(pos, veh.transform.position);
+                    float falloff = Mathf.Clamp01(1f - (d / radius));
+                    veh.ApplyDamage(maxDamage * Mathf.Lerp(0.35f, 1f, falloff), veh.transform.position, ownerTeam);
+                }
             }
 
             // Enemy rocket splash damage to VR player (capped at survivable 38 dmg)

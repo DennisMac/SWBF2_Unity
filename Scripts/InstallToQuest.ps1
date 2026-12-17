@@ -1,7 +1,7 @@
 param(
     [string]$ApkPath = "",
     [string]$UnityVersion = "6000.3.11f1",
-    [string]$PackageId = "com.ClassicFrontVR.ClassicFrontVR",
+    [string]$PackageId = "com.BF2XR.BF2XR",
     [string[]]$Maps = @(),
     [switch]$AllMaps,
     [switch]$SkipApk,
@@ -44,7 +44,7 @@ Write-Host "Connected Quest: $($authorized -join ', ')"
 # 3. Install APK (if present and not skipped)
 if (-not $SkipApk) {
     if ([string]::IsNullOrWhiteSpace($ApkPath)) {
-        $ApkPath = Join-Path $RepoRoot "Builds\Quest\ClassicFrontVR.apk"
+        $ApkPath = Join-Path $RepoRoot "Builds\Quest\BF2XR.apk"
     }
     if (Test-Path $ApkPath) {
         $apkMb = (Get-Item $ApkPath).Length / 1MB
@@ -72,7 +72,7 @@ if (-not $SkipData) {
     $questAppFiles = "/sdcard/Android/data/$PackageId/files"
     $questLvlRoot = "$questAppFiles/GameData/data/_lvl_pc"
 
-    # Base files required by ClassicFrontVR (all 4 factions: Republic, CIS, Rebels, Empire + animations + authentic SFX & music)
+    # Base files required by BF2XR (all 4 factions: Republic, CIS, Rebels, Empire + animations + authentic SFX & music)
     $relativeFiles = New-Object System.Collections.Generic.List[string]
     $baseList = @(
         "core.lvl",
@@ -190,7 +190,7 @@ if (-not $SkipData) {
         loadCollisionMeshes = $true
         enableVrRig         = $true
     }
-    $tmpCfg = Join-Path $env:TEMP "classicfrontvr_quest_local_config.json"
+    $tmpCfg = Join-Path $env:TEMP "bf2xr_quest_local_config.json"
     $questConfigObj | ConvertTo-Json | Set-Content -Path $tmpCfg -Encoding UTF8
     & $adb push "$tmpCfg" "$questAppFiles/local_config.json"
     Remove-Item -Force $tmpCfg -ErrorAction SilentlyContinue
@@ -206,4 +206,4 @@ if ($Launch) {
     }
 }
 
-Write-Host "Done! On your Quest, open App Library -> Unknown Sources -> ClassicFrontVR."
+Write-Host "Done! On your Quest, open App Library -> Unknown Sources -> BF2XR."
