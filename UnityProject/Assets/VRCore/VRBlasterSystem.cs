@@ -18,6 +18,10 @@ namespace SWBF2VR.Core
         public VRMenuUI MenuUI;
         public BlasterBoltPool BoltPool;
 
+        [Header("Sniper Scope Alignment (Live-Tweakable)")]
+        public Vector3 SniperScopeLocalPosition = new Vector3(0f, 0.2033f, 0.0275f);
+        public Vector3 SniperScopeLocalEuler = Vector3.zero;
+
         public string ActiveWeaponName => _activeWeapon != null ? _activeWeapon.DisplayName : "None";
         public int CurrentAmmo => _currentAmmo;
         public WeaponArsenalLoader Arsenal => _arsenal;
@@ -36,13 +40,20 @@ namespace SWBF2VR.Core
         private float _muzzleLightTimer;
 
         // Diegetic ammo bar above blaster receiver
+        private GameObject _ammoBarRoot;
         private Transform _ammoBarFill;
         private Material _ammoBarMat;
+
+        // Hero Lightsaber instance (active when weapon.IsLightsaber is true)
+        private VRLightsaber _lightsaber;
+        private Transform _activeScopeTransform;
 
         // Input edge tracking & recoil
         private bool _prevTrigger;
         private bool _prevSwitchBtn;
         private bool _prevReloadBtn;
+        private bool _prevRightGrip;
+        private bool _prevLeftForceTrig;
         private float _recoilKick;
 
         // Left-hand physical grenade throwing
@@ -71,7 +82,7 @@ namespace SWBF2VR.Core
             {
                 _arsenal = new WeaponArsenalLoader();
                 _arsenal.Load(lvlRoot);
-                BoltPool.SetExplosionClip(_arsenal.ExplosionSound);
+                BoltPool.SetAudioClips(_arsenal.ExplosionSound, _arsenal.ExplosionSounds, _arsenal.LaserImpactSounds);
             }
 
             BuildWeaponMount();
@@ -81,9 +92,38 @@ namespace SWBF2VR.Core
             }
         }
 
+        public void EquipDefaultWeaponForFaction(SwbfFaction faction)
+        {
+            if (_arsenal == null || _arsenal.Weapons.Count == 0) return;
+            string targetClass = faction switch
+            {
+                SwbfFaction.Republic => "rep_weap_inf_rifle",
+                SwbfFaction.Rebels => "all_weap_inf_rifle",
+                SwbfFaction.CIS => "cis_weap_inf_rifle",
+                _ => "imp_weap_inf_rifle"
+            };
+            for (int i = 0; i < _arsenal.Weapons.Count; i++)
+            {
+                if (string.Equals(_arsenal.Weapons[i].EntityClassName, targetClass, System.StringComparison.OrdinalIgnoreCase))
+                {
+                    EquipWeapon(i, playSound: false);
+                    return;
+                }
+            }
+        }
+
         private void Update()
         {
             if (_activeWeapon == null || _weaponMount == null) return;
+
+            // Keep hands free for gallery animation controls while inspecting characters
+            SWBF2VR.Conquest.CharacterGalleryManager gallery = FindFirstObjectByType<SWBF2VR.Conquest.CharacterGalleryManager>();
+            bool inGallery = gallery != null && gallery.IsGalleryActive;
+            if (_weaponMount.activeSelf == inGallery)
+            {
+                _weaponMount.SetActive(!inGallery);
+            }
+            if (inGallery) return;
 
             float dt = Time.deltaTime;
             _cooldown = Mathf.Max(0f, _cooldown - dt);
@@ -109,6 +149,12 @@ namespace SWBF2VR.Core
             TrackLeftHandVelocity();
             UpdateWeaponPose(xrActive);
             UpdateDiegeticAmmoBar();
+
+            if (_activeScopeTransform != null)
+            {
+                _activeScopeTransform.localPosition = SniperScopeLocalPosition;
+                _activeScopeTransform.localEulerAngles = SniperScopeLocalEuler;
+            }
 
             // Do not fire or throw grenades while clicking inside the VR menu
             if (MenuUI != null && MenuUI.IsOpen)
@@ -155,6 +201,7 @@ namespace SWBF2VR.Core
             var bgMr = barBg.GetComponent<MeshRenderer>();
             bgMr.shadowCastingMode = ShadowCastingMode.Off;
             bgMr.material = new Material(unlit) { color = new Color(0.06f, 0.08f, 0.12f) };
+            _ammoBarRoot = barBg;
 
             var barFill = GameObject.CreatePrimitive(PrimitiveType.Cube);
             barFill.name = "AmmoBarFill";
@@ -167,6 +214,12 @@ namespace SWBF2VR.Core
             _ammoBarMat = new Material(unlit) { color = Color.cyan };
             fillMr.material = _ammoBarMat;
             _ammoBarFill = barFill.transform;
+
+            // Create Hero Lightsaber child under weapon mount
+            var saberGo = new GameObject("VR_Lightsaber");
+            saberGo.transform.SetParent(_weaponMount.transform, false);
+            _lightsaber = saberGo.AddComponent<VRLightsaber>();
+            _lightsaber.Initialize(_arsenal, BoltPool);
         }
 
         public void EquipWeapon(int index, bool playSound = true)
@@ -180,36 +233,60 @@ namespace SWBF2VR.Core
             _cooldown = 0.15f;
 
             if (_weaponModelGo != null) Destroy(_weaponModelGo);
-
-            _weaponModelGo = new GameObject($"Weapon_{_activeWeapon.DisplayName}");
-            _weaponModelGo.transform.SetParent(_weaponMount.transform, false);
-
-            if (_activeWeapon.Model != null && _activeWeapon.Model.RenderMesh != null)
+            if (_activeScopeTransform != null)
             {
-                _weaponModelGo.transform.localPosition = _activeWeapon.ModelPositionOffset;
-                _weaponModelGo.transform.localEulerAngles = _activeWeapon.ModelRotationOffsetEuler;
-                var mf = _weaponModelGo.AddComponent<MeshFilter>();
-                mf.sharedMesh = _activeWeapon.Model.RenderMesh;
-                var mr = _weaponModelGo.AddComponent<MeshRenderer>();
-                mr.sharedMaterials = _activeWeapon.Model.Materials;
-            }
-            else
-            {
-                // Fallback stylized blaster silhouette if a specific side model wasn't found
-                var fallback = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                Destroy(fallback.GetComponent<Collider>());
-                fallback.transform.SetParent(_weaponModelGo.transform, false);
-                fallback.transform.localPosition = new Vector3(0f, 0.02f, 0.18f);
-                fallback.transform.localScale = new Vector3(0.045f, 0.075f, 0.44f);
+                Destroy(_activeScopeTransform.gameObject);
+                _activeScopeTransform = null;
             }
 
-            _muzzleTransform.localPosition = _activeWeapon.MuzzleLocalPosition;
+            bool isSaber = _activeWeapon.IsLightsaber;
+            if (_ammoBarRoot != null) _ammoBarRoot.SetActive(!isSaber);
+            if (_lightsaber != null) _lightsaber.SetEquipped(isSaber);
 
-            if (playSound && _arsenal.SwitchSound != null)
+            if (!isSaber)
             {
-                BlasterBoltPool.PlayOneShot3D(_weaponMount.transform.position, _arsenal.SwitchSound, 0.5f);
+                _weaponModelGo = new GameObject($"Weapon_{_activeWeapon.DisplayName}");
+                _weaponModelGo.transform.SetParent(_weaponMount.transform, false);
+
+                if (_activeWeapon.Model != null && _activeWeapon.Model.RenderMesh != null)
+                {
+                    _weaponModelGo.transform.localPosition = _activeWeapon.ModelPositionOffset;
+                    _weaponModelGo.transform.localEulerAngles = _activeWeapon.ModelRotationOffsetEuler;
+                    var mf = _weaponModelGo.AddComponent<MeshFilter>();
+                    mf.sharedMesh = _activeWeapon.Model.RenderMesh;
+                    var mr = _weaponModelGo.AddComponent<MeshRenderer>();
+                    mr.sharedMaterials = _activeWeapon.Model.Materials;
+                }
+                else
+                {
+                    var fallback = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    Destroy(fallback.GetComponent<Collider>());
+                    fallback.transform.SetParent(_weaponModelGo.transform, false);
+                    fallback.transform.localPosition = new Vector3(0f, 0.02f, 0.18f);
+                    fallback.transform.localScale = new Vector3(0.045f, 0.075f, 0.44f);
+                }
+
+                _muzzleTransform.localPosition = _activeWeapon.MuzzleLocalPosition;
+
+                if (_activeWeapon.HasOpticalScope)
+                {
+                    var scopeGo = new GameObject("VR_SniperScope");
+                    scopeGo.transform.SetParent(_weaponMount.transform, false);
+                    scopeGo.transform.localPosition = SniperScopeLocalPosition;
+                    scopeGo.transform.localEulerAngles = SniperScopeLocalEuler;
+                    var scope = scopeGo.AddComponent<VRSniperScope>();
+                    scope.ZoomInSound = _arsenal.ScopeZoomInSound;
+                    scope.ZoomOutSound = _arsenal.ScopeZoomOutSound;
+                    _activeScopeTransform = scopeGo.transform;
+                }
+
+                if (playSound && _arsenal.SwitchSound != null)
+                {
+                    BlasterBoltPool.PlayOneShot3D(_weaponMount.transform.position, _arsenal.SwitchSound, 0.5f);
+                }
             }
-            Debug.Log($"[SWBF2VR] Equipped: {_activeWeapon.DisplayName} ({_activeWeapon.ClipSize} shots)");
+
+            Debug.Log($"[SWBF2VR] Equipped: {_activeWeapon.DisplayName}");
         }
 
         private void UpdateWeaponPose(bool xrActive)
@@ -284,7 +361,14 @@ namespace SWBF2VR.Core
                 else if (kb.digit3Key.wasPressedThisFrame) EquipWeapon(2);
                 else if (kb.digit4Key.wasPressedThisFrame) EquipWeapon(3);
                 else if (kb.digit5Key.wasPressedThisFrame) EquipWeapon(4);
-                if (kb.rKey.wasPressedThisFrame) StartReload();
+                else if (kb.digit6Key.wasPressedThisFrame) EquipWeapon(5);
+                else if (kb.digit7Key.wasPressedThisFrame) EquipWeapon(6);
+                else if (kb.digit8Key.wasPressedThisFrame) EquipWeapon(7);
+                if (kb.rKey.wasPressedThisFrame)
+                {
+                    if (_activeWeapon.IsLightsaber) _lightsaber?.CycleCrystalColor();
+                    else StartReload();
+                }
 
                 if (Mouse.current != null)
                 {
@@ -300,7 +384,8 @@ namespace SWBF2VR.Core
             }
             if (reloadNow && !_prevReloadBtn)
             {
-                StartReload();
+                if (_activeWeapon.IsLightsaber) _lightsaber?.CycleCrystalColor();
+                else StartReload();
             }
             _prevSwitchBtn = switchNow;
             _prevReloadBtn = reloadNow;
@@ -320,6 +405,18 @@ namespace SWBF2VR.Core
             else if (Mouse.current != null)
             {
                 triggerNow = Mouse.current.leftButton.isPressed;
+            }
+
+            if (_activeWeapon.IsLightsaber)
+            {
+                bool pressedEdge = triggerNow && !_prevTrigger;
+                _prevTrigger = triggerNow;
+                if (pressedEdge && _lightsaber != null)
+                {
+                    if (xrActive) _lightsaber.ToggleIgnition();
+                    else _lightsaber.TriggerDesktopSlash();
+                }
+                return;
             }
 
             bool wantsFire = _activeWeapon.IsAutomatic ? triggerNow : (triggerNow && !_prevTrigger);
@@ -412,6 +509,49 @@ namespace SWBF2VR.Core
 
         private void HandleGrenades(bool xrActive)
         {
+            // When wielding the Jedi Lightsaber: Left Trigger = Force Push, Right Grip = Lightsaber Throw & Catch
+            if (_activeWeapon != null && _activeWeapon.IsLightsaber && _lightsaber != null)
+            {
+                if (_holdingGrenade)
+                {
+                    _holdingGrenade = false;
+                    ShowHeldGrenade(false);
+                }
+
+                if (xrActive)
+                {
+                    var left = InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.LeftHand);
+                    bool leftTrig = left.isValid && left.TryGetFeatureValue(UnityEngine.XR.CommonUsages.trigger, out float lt) && lt > 0.6f;
+                    if (leftTrig && !_prevLeftForceTrig && PlayerRig != null)
+                    {
+                        Transform originTf = PlayerRig.LeftHand != null ? PlayerRig.LeftHand : PlayerRig.PlayerCamera.transform;
+                        _lightsaber.TryForcePush(originTf.position, originTf.forward, xrActive: true);
+                    }
+                    _prevLeftForceTrig = leftTrig;
+
+                    var right = InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.RightHand);
+                    bool rightGrip = right.isValid && right.TryGetFeatureValue(UnityEngine.XR.CommonUsages.grip, out float rg) && rg > 0.65f;
+                    if (rightGrip && !_prevRightGrip && PlayerRig != null && PlayerRig.RightHand != null)
+                    {
+                        _lightsaber.TryStartSaberThrow(PlayerRig.RightHand.position, PlayerRig.RightHand.forward, xrActive: true);
+                    }
+                    _prevRightGrip = rightGrip;
+                }
+                else if (Keyboard.current != null && PlayerRig != null && PlayerRig.PlayerCamera != null)
+                {
+                    Transform cam = PlayerRig.PlayerCamera.transform;
+                    if (Keyboard.current.qKey.wasPressedThisFrame)
+                    {
+                        _lightsaber.TryForcePush(cam.position, cam.forward, xrActive: false);
+                    }
+                    if (Keyboard.current.eKey.wasPressedThisFrame)
+                    {
+                        _lightsaber.TryStartSaberThrow(cam.position + cam.right * 0.25f, cam.forward, xrActive: false);
+                    }
+                }
+                return;
+            }
+
             if (xrActive && PlayerRig != null && PlayerRig.LeftHand != null)
             {
                 var left = InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.LeftHand);
@@ -434,6 +574,8 @@ namespace SWBF2VR.Core
                         throwVel = PlayerRig.LeftHand.forward * 10f + Vector3.up * 2.5f;
                     }
                     BoltPool.SpawnThrownGrenade(PlayerRig.LeftHand.position, throwVel, _arsenal?.GrenadeModel);
+                    AudioClip throwClip = WeaponArsenalLoader.PickRandom(_arsenal?.ThrowSounds);
+                    if (throwClip != null) BlasterBoltPool.PlayOneShot3D(PlayerRig.LeftHand.position, throwClip, 0.7f, 1.5f, 25f);
                     SendHaptic(UnityEngine.XR.XRNode.LeftHand, 0.45f, 0.06f);
                 }
             }
@@ -443,6 +585,8 @@ namespace SWBF2VR.Core
                 Vector3 spawnPos = cam.position + cam.forward * 0.65f + Vector3.down * 0.1f;
                 Vector3 vel = cam.forward * 15f + Vector3.up * 3.5f;
                 BoltPool.SpawnThrownGrenade(spawnPos, vel, _arsenal?.GrenadeModel);
+                AudioClip throwClip = WeaponArsenalLoader.PickRandom(_arsenal?.ThrowSounds);
+                if (throwClip != null) BlasterBoltPool.PlayOneShot3D(spawnPos, throwClip, 0.7f, 1.5f, 25f);
             }
         }
 

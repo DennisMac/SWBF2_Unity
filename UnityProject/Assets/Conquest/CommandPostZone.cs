@@ -80,26 +80,47 @@ namespace SWBF2VR.Conquest
             UpdateVisualColor();
         }
 
-        public Vector3 GetSpawnPoint()
+        public bool TryGetGroundedSpawnPoint(out Vector3 groundedPoint)
         {
-            for (int attempt = 0; attempt < 8; attempt++)
+            for (int attempt = 0; attempt < 10; attempt++)
             {
-                float angle = UnityEngine.Random.Range(0f, Mathf.PI * 2f);
-                float dist = UnityEngine.Random.Range(2.4f, Mathf.Min(6.5f, CaptureRadius * 0.7f));
-                Vector3 candidate = transform.position + new Vector3(Mathf.Cos(angle) * dist, 0.5f, Mathf.Sin(angle) * dist);
+                float angle = (attempt / 10f) * Mathf.PI * 2f + UnityEngine.Random.Range(-0.2f, 0.2f);
+                float dist = attempt < 5 ? UnityEngine.Random.Range(2.0f, 4.0f) : UnityEngine.Random.Range(4.0f, Mathf.Min(7.0f, CaptureRadius * 0.75f));
+                Vector3 candidate = transform.position + new Vector3(Mathf.Cos(angle) * dist, 0f, Mathf.Sin(angle) * dist);
 
-                if (NavMesh.SamplePosition(candidate, out NavMeshHit navHit, 4.0f, NavMesh.AllAreas))
+                if (NavMesh.SamplePosition(candidate, out NavMeshHit navHit, 3.0f, NavMesh.AllAreas))
                 {
-                    return navHit.position + Vector3.up * 0.1f;
+                    candidate = navHit.position;
+                }
+
+                // Verify solid collider floor directly beneath candidate so players/bots never spawn over a void
+                if (Physics.Raycast(candidate + Vector3.up * 1.6f, Vector3.down, out RaycastHit hit, 6.0f, ~0, QueryTriggerInteraction.Ignore)
+                    && hit.normal.y >= 0.55f)
+                {
+                    Vector3 pt = hit.point + Vector3.up * 0.15f;
+                    if (!Physics.CheckSphere(pt + Vector3.up * 1.0f, 0.26f, ~0, QueryTriggerInteraction.Ignore))
+                    {
+                        groundedPoint = pt;
+                        return true;
+                    }
                 }
             }
 
-            if (NavMesh.SamplePosition(transform.position + Vector3.right * 2.2f, out NavMeshHit fallbackHit, 6.0f, NavMesh.AllAreas))
+            // Fallback right next to the CP center if solid floor exists directly underneath
+            if (Physics.Raycast(transform.position + Vector3.up * 1.6f, Vector3.down, out RaycastHit centerHit, 6.0f, ~0, QueryTriggerInteraction.Ignore)
+                && centerHit.normal.y >= 0.55f)
             {
-                return fallbackHit.position + Vector3.up * 0.1f;
+                groundedPoint = centerHit.point + Vector3.up * 0.15f;
+                return true;
             }
 
-            return transform.position + new Vector3(2.2f, 0.25f, 0f);
+            groundedPoint = transform.position + Vector3.up * 0.25f;
+            return false;
+        }
+
+        public Vector3 GetSpawnPoint()
+        {
+            return TryGetGroundedSpawnPoint(out Vector3 pt) ? pt : (transform.position + Vector3.up * 0.25f);
         }
 
         private void BuildVisuals()

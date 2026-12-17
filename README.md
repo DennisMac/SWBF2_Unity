@@ -9,8 +9,10 @@ A clean, VR-first Unity 6.3 LTS (`6000.3.11f1`) project that loads retail **Star
 ## Project Layout
 
 * `Native/LibSWBF2/` — Git submodule (`Ben1138/LibSWBF2`, GPL-3.0) for reading SWBF2 `.lvl` containers
-* `Scripts/BuildLibsWin.ps1` — Builds 64-bit `LibSWBF2.dll` (via Visual Studio 2022 CMake) and copies it into `UnityProject/Assets/Plugins/x86_64/`
-* `Scripts/libswbf2-msvc.patch` — Minimal MSVC / C++20 include fix applied automatically by `BuildLibsWin.ps1`
+* `Scripts/BuildLibsWin.ps1` — Builds 64-bit `LibSWBF2.dll` (Visual Studio 2022 CMake) into `UnityProject/Assets/Plugins/x86_64/`
+* `Scripts/BuildLibsAndroid.ps1` — Cross-compiles `arm64-v8a` `libSWBF2.so` (Unity Android NDK + Ninja) into `UnityProject/Assets/Plugins/Android/arm64-v8a/`
+* `Scripts/InstallToQuest.ps1` — Sideloads `ClassicFrontVR.apk` and pushes your retail SWBF2 `.lvl` files to a connected Meta Quest via ADB
+* `Scripts/libswbf2-msvc.patch` — Minimal MSVC / C++20 include fix applied automatically by the build scripts
 * `UnityProject/` — Unity 6.3 LTS URP + OpenXR + XR Interaction Toolkit project
   * `Assets/SWBF2Loader/` — Direct P/Invoke wrapper (`LibSWBF2Native.cs`) + URP Texture, Mesh, Terrain, and World importers
   * `Assets/Shaders/SWBF2TerrainURP.shader` — Stereo-safe (Single Pass Instanced) URP terrain shader supporting up to 16 blended layers
@@ -39,13 +41,39 @@ A clean, VR-first Unity 6.3 LTS (`6000.3.11f1`) project that loads retail **Star
      * **Left Menu / `Y` Button:** Open / close the World Space VR Map & Settings Menu (aim right hand + trigger to click)
      * **Right Trigger:** Fire active SWBF2 blaster (with haptic recoil & diegetic ammo bar)
      * **Left Grip (near barrel):** Two-handed rifle grip stabilization
-     * **Right `B` Button:** Cycle blasters (E-11, DC-15A, Pistol, Sniper, PLX-1 Rocket Launcher)
-     * **Right `A` Button:** Reload
-     * **Left Trigger (hold & release):** Pull & physically throw a Thermal Detonator
+     * **Right `B` Button:** Cycle weapons (E-11, DC-15A, A280 Rebel, E-5 Droid, Pistol, Sniper, PLX-1 Rocket, **Jedi Lightsaber**)
+     * **Right `A` Button:** Reload blaster / Cycle Lightsaber crystal color (Blue, Green, Purple, Red, White)
+     * **Right Trigger (Lightsaber):** Ignite / retract blade (block incoming enemy bolts to deflect them back!)
+     * **Left Trigger:** Pull & throw Thermal Detonator (with blasters) — or **Force Push** shockwave (with Lightsaber, knocks back squads & reflects bolts!)
+     * **Right Grip (Lightsaber):** **Lightsaber Throw & Catch** (spinning boomerang blade)
+     * **Left `X` / Right Stick Click (Lightsaber):** **Force Jump** high-leap onto rooftops & platforms
    * **Desktop Preview (no headset):**
      * `WASD` + `Left Shift` = move/sprint, hold **Right Mouse Button** = look
      * **Left Mouse Button** = fire, `1`–`5` / scroll wheel = switch blasters, `R` = reload, `G` = throw Thermal Detonator
      * `Tab` / `M` = open VR Menu, `[` / `]` = cycle maps, `Backspace` = reset to spawn
+
+---
+
+## Standalone Meta Quest Build (Quest 2 / 3 / 3S / Pro)
+
+Requires Unity Hub's **Android Build Support** (SDK, NDK, OpenJDK) + **IL2CPP** module and a Quest with Developer Mode enabled over USB.
+
+1. **Cross-compile `libSWBF2.so` (`arm64-v8a`):**
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\Scripts\BuildLibsAndroid.ps1
+   ```
+2. **Configure & build the APK in Unity:**
+   * Click **SWBF2 VR → Configure Meta Quest (Android) Build** (sets IL2CPP ARM64, Vulkan, API 29+, Single Pass Instanced OpenXR, Meta Quest Support + Touch controller profiles, and runtime shader keep-alives).
+   * Click **SWBF2 VR → Build Quest APK** (outputs `Builds/Quest/ClassicFrontVR.apk`).
+3. **Sideload APK + push your retail SWBF2 `.lvl` files to Quest:**
+   ```powershell
+   # Pushes APK + required base LVLs + 8 iconic starter maps (~505 MB)
+   powershell -ExecutionPolicy Bypass -File .\Scripts\InstallToQuest.ps1
+
+   # Or push ALL 29 maps (~1.3 GB):
+   powershell -ExecutionPolicy Bypass -File .\Scripts\InstallToQuest.ps1 -AllMaps
+   ```
+4. Put on your Quest and open **App Library → Unknown Sources → ClassicFrontVR**.
 
 ---
 

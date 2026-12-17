@@ -57,6 +57,9 @@ namespace SWBF2VR.Core
         private Mesh _capsuleMesh;
         private Mesh _sphereMesh;
         private AudioClip _explosionClip;
+        private AudioClip[] _explosionClips;
+        private AudioClip[] _impactClips;
+        private float _lastImpactSfxTime = -1f;
         private PhysicsMaterial _grenadePhysMat;
 
         private void Awake()
@@ -84,6 +87,52 @@ namespace SWBF2VR.Core
         public void SetExplosionClip(AudioClip clip)
         {
             _explosionClip = clip;
+        }
+
+        public void SetAudioClips(AudioClip fallbackExplosion, AudioClip[] explosionClips, AudioClip[] impactClips)
+        {
+            _explosionClip = fallbackExplosion;
+            _explosionClips = explosionClips;
+            _impactClips = impactClips;
+        }
+
+        public int ReflectEnemyBoltsInCone(Vector3 origin, Vector3 forward, float maxRange, float maxAngleDeg, Color flashColor)
+        {
+            int reflected = 0;
+            float minDot = Mathf.Cos(maxAngleDeg * Mathf.Deg2Rad);
+            float maxRangeSq = maxRange * maxRange;
+            Vector3 fwd = forward.normalized;
+            ConquestManager cm = GetConquest();
+
+            for (int i = 0; i < _bolts.Count; i++)
+            {
+                ActiveBolt bolt = _bolts[i];
+                if (!bolt.Go.activeSelf || bolt.OwnerTeam != 2) continue;
+
+                Vector3 toBolt = bolt.Go.transform.position - origin;
+                float dSq = toBolt.sqrMagnitude;
+                if (dSq > maxRangeSq || dSq < 0.01f) continue;
+
+                if (Vector3.Dot(fwd, toBolt.normalized) < minDot) continue;
+
+                Vector3 returnDir = fwd;
+                if (cm != null && cm.TryFindEnemyInCone(bolt.Go.transform.position, fwd, 65f, 30f, out Vector3 enemyPt))
+                {
+                    returnDir = (enemyPt - bolt.Go.transform.position).normalized;
+                }
+
+                float speed = Mathf.Max(115f, bolt.Velocity.magnitude * 1.15f);
+                bolt.OwnerTeam = 1;
+                bolt.FromPlayer = true;
+                bolt.Damage = 95f;
+                bolt.RemainingLife = 2.5f;
+                bolt.Velocity = returnDir * speed;
+                bolt.Go.transform.rotation = Quaternion.LookRotation(returnDir) * Quaternion.Euler(90f, 0f, 0f);
+                SpawnImpactFlash(bolt.Go.transform.position, flashColor, 0.65f, 0.14f, withLight: false);
+                reflected++;
+            }
+
+            return reflected;
         }
 
         public void FireBolt(Vector3 origin, Vector3 direction, WeaponDefinition weapon, int ownerTeam = 1, float damage = 35f, bool fromPlayer = true)
@@ -205,6 +254,44 @@ namespace SWBF2VR.Core
                 Vector3 step = bolt.Velocity * dt;
                 float dist = step.magnitude;
 
+                // Physical VR Lightsaber deflection check for incoming enemy bolts
+                VRLightsaber saber = VRLightsaber.ActiveInstance;
+                if (bolt.OwnerTeam == 2 && !bolt.IsExplosive && saber != null && saber.IsIgnited && dist > 0.0001f)
+                {
+                    Vector3 bladeA = saber.GetBladeBaseWorld();
+                    Vector3 bladeB = saber.GetBladeTipWorld();
+                    ClosestPointsOnSegments(pos, pos + step, bladeA, bladeB, out Vector3 onBolt, out Vector3 onBlade);
+                    float r = saber.DeflectRadius;
+                    if (Vector3.SqrMagnitude(onBolt - onBlade) <= r * r)
+                    {
+                        Vector3 inDir = step / dist;
+                        Vector3 bladeDir = (bladeB - bladeA).normalized;
+                        Vector3 camFwd = Camera.main != null ? Camera.main.transform.forward : -inDir;
+                        Vector3 deflectDir = Vector3.ProjectOnPlane(camFwd, bladeDir).sqrMagnitude > 0.01f
+                            ? camFwd.normalized
+                            : (-inDir);
+
+                        // Aim-assisted return-to-sender toward an enemy inside a 28° deflection cone
+                        ConquestManager cm = GetConquest();
+                        if (cm != null && cm.TryFindEnemyInCone(onBlade, deflectDir, 65f, 28f, out Vector3 targetPt))
+                        {
+                            deflectDir = (targetPt - onBlade).normalized;
+                        }
+
+                        float newSpeed = Mathf.Max(115f, bolt.Velocity.magnitude * 1.2f);
+                        bolt.OwnerTeam = 1;
+                        bolt.FromPlayer = true;
+                        bolt.Damage = 110f;
+                        bolt.RemainingLife = 2.5f;
+                        bolt.Velocity = deflectDir * newSpeed;
+                        bolt.Go.transform.position = onBlade + deflectDir * 0.28f;
+                        bolt.Go.transform.rotation = Quaternion.LookRotation(deflectDir) * Quaternion.Euler(90f, 0f, 0f);
+
+                        saber.OnBoltDeflected(onBlade, UnityEngine.XR.XRSettings.isDeviceActive);
+                        continue;
+                    }
+                }
+
                 if (dist > 0.0001f && Physics.Raycast(pos, step / dist, out RaycastHit hit, dist, ~0, QueryTriggerInteraction.Ignore))
                 {
                     // Skip self-team hits on soldiers/player so bots & players never shoot themselves on spawn
@@ -237,6 +324,15 @@ namespace SWBF2VR.Core
                             GetConquest()?.DamagePlayer(bolt.Damage);
                         }
                         SpawnImpactFlash(hit.point + hit.normal * 0.04f, bolt.Color, 0.45f, 0.12f, withLight: true);
+                        if (hitBot == null && hitPlayer == null && _impactClips != null && _impactClips.Length > 0 && Time.time - _lastImpactSfxTime > 0.08f)
+                        {
+                            _lastImpactSfxTime = Time.time;
+                            AudioClip impClip = WeaponArsenalLoader.PickRandom(_impactClips);
+                            if (impClip != null)
+                            {
+                                PlayOneShot3D(hit.point, impClip, volume: 0.30f, minDist: 1.5f, maxDist: 32f, pitch: Random.Range(0.92f, 1.10f));
+                            }
+                        }
                     }
                     bolt.Go.SetActive(false);
                     continue;
@@ -295,6 +391,58 @@ namespace SWBF2VR.Core
             return _conquest;
         }
 
+        private static void ClosestPointsOnSegments(Vector3 p1, Vector3 q1, Vector3 p2, Vector3 q2, out Vector3 c1, out Vector3 c2)
+        {
+            Vector3 d1 = q1 - p1;
+            Vector3 d2 = q2 - p2;
+            Vector3 r = p1 - p2;
+            float a = Vector3.Dot(d1, d1);
+            float e = Vector3.Dot(d2, d2);
+            float f = Vector3.Dot(d2, r);
+            float s, t;
+
+            if (a <= 1e-6f && e <= 1e-6f)
+            {
+                c1 = p1;
+                c2 = p2;
+                return;
+            }
+            if (a <= 1e-6f)
+            {
+                s = 0f;
+                t = Mathf.Clamp01(f / e);
+            }
+            else
+            {
+                float c = Vector3.Dot(d1, r);
+                if (e <= 1e-6f)
+                {
+                    t = 0f;
+                    s = Mathf.Clamp01(-c / a);
+                }
+                else
+                {
+                    float b = Vector3.Dot(d1, d2);
+                    float denom = a * e - b * b;
+                    s = denom != 0f ? Mathf.Clamp01((b * f - c * e) / denom) : 0f;
+                    t = (b * s + f) / e;
+                    if (t < 0f)
+                    {
+                        t = 0f;
+                        s = Mathf.Clamp01(-c / a);
+                    }
+                    else if (t > 1f)
+                    {
+                        t = 1f;
+                        s = Mathf.Clamp01((b - c) / a);
+                    }
+                }
+            }
+
+            c1 = p1 + d1 * s;
+            c2 = p2 + d2 * t;
+        }
+
         private void TriggerExplosion(Vector3 pos, int ownerTeam, bool fromPlayer, float radius, float maxDamage)
         {
             SpawnImpactFlash(pos, new Color(1.0f, 0.52f, 0.12f), 5.2f, 0.48f, withLight: true);
@@ -315,9 +463,25 @@ namespace SWBF2VR.Core
                 bot.ApplyDamage(dmg, bot.transform.position + Vector3.up * 0.9f, dir, ownerTeam, fromPlayer);
             }
 
-            if (_explosionClip != null)
+            // Enemy rocket splash damage to VR player (capped at survivable 38 dmg)
+            if (ownerTeam == 2)
             {
-                PlayOneShot3D(pos, _explosionClip, volume: 0.95f, minDist: 4f, maxDist: 90f);
+                ConquestManager cm = GetConquest();
+                if (cm != null && cm.PlayerRig != null)
+                {
+                    float playerDist = Vector3.Distance(pos, cm.PlayerRig.transform.position + Vector3.up * 0.9f);
+                    if (playerDist < radius)
+                    {
+                        float pFalloff = Mathf.Clamp01(1f - (playerDist / radius));
+                        cm.DamagePlayer(38f * Mathf.Lerp(0.25f, 1f, pFalloff));
+                    }
+                }
+            }
+
+            AudioClip boomClip = WeaponArsenalLoader.PickRandom(_explosionClips, _explosionClip);
+            if (boomClip != null)
+            {
+                PlayOneShot3D(pos, boomClip, volume: 0.95f, minDist: 4f, maxDist: 95f, pitch: Random.Range(0.92f, 1.08f));
             }
         }
 

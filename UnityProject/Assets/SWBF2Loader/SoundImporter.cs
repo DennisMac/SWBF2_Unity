@@ -51,6 +51,66 @@ namespace SWBF2VR.Loader
             return loaded;
         }
 
+        /// <summary>
+        /// Opens sound/common.bnk (or any SampleBank LVL) in a temporary container, decodes ONLY the
+        /// requested named sound effects to AudioClips, and immediately frees the 74 MB raw bank buffer.
+        /// </summary>
+        public int LoadSelectiveSoundsFromBank(string lvlPcRoot, string relativeBankPath, IEnumerable<string> soundNames)
+        {
+            if (string.IsNullOrWhiteSpace(lvlPcRoot) || string.IsNullOrWhiteSpace(relativeBankPath) || soundNames == null)
+                return 0;
+
+            var wantedHashes = new HashSet<uint>();
+            foreach (string name in soundNames)
+            {
+                if (!string.IsNullOrWhiteSpace(name))
+                    wantedHashes.Add(SwbfConvert.FnvHash(name));
+            }
+            if (wantedHashes.Count == 0) return 0;
+
+            int loaded = 0;
+            try
+            {
+                using (var tempSession = new LvlSession(lvlPcRoot))
+                {
+                    ushort handle = tempSession.QueueLvlRelative(relativeBankPath);
+                    if (handle == ushort.MaxValue) return 0;
+
+                    tempSession.LoadQueuedBlocking();
+                    IntPtr lvlPtr = tempSession.GetLevel(handle);
+                    if (lvlPtr == IntPtr.Zero) return 0;
+
+                    IntPtr banksPtr = LibSWBF2Native.Level_GetWrappers(lvlPtr, WrapperType.SoundBank, out uint numBanks, out uint bankSize);
+                    if (banksPtr != IntPtr.Zero && numBanks > 0 && bankSize > 0)
+                    {
+                        for (uint b = 0; b < numBanks; b++)
+                        {
+                            IntPtr bankPtr = IntPtr.Add(banksPtr, (int)(b * bankSize));
+                            if (LibSWBF2Native.SoundBank_GetSounds(bankPtr, out IntPtr bankSoundsPtr, out uint count, out uint inc) != 0
+                                && bankSoundsPtr != IntPtr.Zero && count > 0 && inc > 0)
+                            {
+                                for (uint s = 0; s < count; s++)
+                                {
+                                    IntPtr sPtr = IntPtr.Add(bankSoundsPtr, (int)(s * inc));
+                                    if (TryImportSound(sPtr, wantedHashes)) loaded++;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[SWBF2VR] Failed to load selective sound bank '{relativeBankPath}': {ex.Message}");
+            }
+
+            if (loaded > 0)
+            {
+                Debug.Log($"[SWBF2VR] Decoded {loaded} authentic SWBF2 sound effects from '{relativeBankPath}'.");
+            }
+            return loaded;
+        }
+
         public AudioClip FindClip(string soundName)
         {
             if (string.IsNullOrWhiteSpace(soundName)) return null;
@@ -58,7 +118,30 @@ namespace SWBF2VR.Loader
             return _clipsByHash.TryGetValue(hash, out AudioClip clip) ? clip : null;
         }
 
-        private bool TryImportSound(IntPtr soundPtr)
+        public AudioClip FindFirstClip(params string[] soundNames)
+        {
+            if (soundNames == null) return null;
+            for (int i = 0; i < soundNames.Length; i++)
+            {
+                AudioClip clip = FindClip(soundNames[i]);
+                if (clip != null) return clip;
+            }
+            return null;
+        }
+
+        public AudioClip[] FindClips(params string[] soundNames)
+        {
+            if (soundNames == null || soundNames.Length == 0) return Array.Empty<AudioClip>();
+            var list = new List<AudioClip>(soundNames.Length);
+            for (int i = 0; i < soundNames.Length; i++)
+            {
+                AudioClip clip = FindClip(soundNames[i]);
+                if (clip != null) list.Add(clip);
+            }
+            return list.ToArray();
+        }
+
+        private bool TryImportSound(IntPtr soundPtr, HashSet<uint> filterHashes = null)
         {
             if (soundPtr == IntPtr.Zero) return false;
 
@@ -72,6 +155,11 @@ namespace SWBF2VR.Loader
                     out byte hasData,
                     out uint nameHash,
                     out _) == 0)
+            {
+                return false;
+            }
+
+            if (filterHashes != null && !filterHashes.Contains(nameHash))
             {
                 return false;
             }
@@ -156,6 +244,102 @@ namespace SWBF2VR.Loader
                 lowpass = Mathf.Lerp(lowpass, white, 0.08f + (1f - t) * 0.12f);
                 float boom = Mathf.Sin(2f * Mathf.PI * Mathf.Lerp(95f, 28f, t) * (i / (float)sr)) * 0.6f;
                 data[i] = Mathf.Clamp((lowpass * 1.4f + boom) * env * 0.85f, -1f, 1f);
+            }
+
+            AudioClip clip = AudioClip.Create(name, count, 1, sr, false);
+            clip.SetData(data, 0);
+            _ownedClips.Add(clip);
+            return clip;
+        }
+
+        public AudioClip CreateSaberIgniteClip(string name = "SFX_SaberIgnite")
+        {
+            const int sr = 44100;
+            int count = Mathf.RoundToInt(sr * 0.48f);
+            float[] data = new float[count];
+            var rng = new System.Random(1138);
+            float phase = 0f;
+
+            for (int i = 0; i < count; i++)
+            {
+                float t = (float)i / count;
+                float snap = ((float)rng.NextDouble() * 2f - 1f) * Mathf.Exp(-t * 14f) * 0.9f;
+                float freq = Mathf.Lerp(55f, 118f, Mathf.Pow(t, 0.45f));
+                phase += (2f * Mathf.PI * freq) / sr;
+                float hum = (Mathf.Sin(phase) * 0.6f + Mathf.Sin(phase * 2.01f) * 0.3f + Mathf.Sin(phase * 3.03f) * 0.15f)
+                            * Mathf.Sin(t * Mathf.PI * 0.85f);
+                data[i] = Mathf.Clamp((snap + hum * 0.7f) * 0.75f, -1f, 1f);
+            }
+
+            AudioClip clip = AudioClip.Create(name, count, 1, sr, false);
+            clip.SetData(data, 0);
+            _ownedClips.Add(clip);
+            return clip;
+        }
+
+        public AudioClip CreateSaberRetractClip(string name = "SFX_SaberRetract")
+        {
+            const int sr = 44100;
+            int count = Mathf.RoundToInt(sr * 0.36f);
+            float[] data = new float[count];
+            var rng = new System.Random(2187);
+            float phase = 0f;
+
+            for (int i = 0; i < count; i++)
+            {
+                float t = (float)i / count;
+                float freq = Mathf.Lerp(115f, 42f, t);
+                phase += (2f * Mathf.PI * freq) / sr;
+                float hum = (Mathf.Sin(phase) * 0.65f + Mathf.Sin(phase * 2f) * 0.25f) * (1f - t);
+                float hiss = ((float)rng.NextDouble() * 2f - 1f) * (1f - t) * 0.22f;
+                data[i] = Mathf.Clamp((hum + hiss) * 0.65f, -1f, 1f);
+            }
+
+            AudioClip clip = AudioClip.Create(name, count, 1, sr, false);
+            clip.SetData(data, 0);
+            _ownedClips.Add(clip);
+            return clip;
+        }
+
+        public AudioClip CreateSaberHumClip(string name = "SFX_SaberHum")
+        {
+            const int sr = 44100;
+            // Choose exact integer cycles over 2.0 seconds so the loop is completely click-free
+            int count = sr * 2;
+            float[] data = new float[count];
+
+            for (int i = 0; i < count; i++)
+            {
+                float t = (float)i / sr;
+                float f1 = Mathf.Sin(2f * Mathf.PI * 74f * t);
+                float f2 = Mathf.Sin(2f * Mathf.PI * 75.5f * t); // gentle 1.5 Hz beating warmth
+                float f3 = Mathf.Sin(2f * Mathf.PI * 148f * t) * 0.32f;
+                float f4 = Mathf.Sin(2f * Mathf.PI * 222f * t) * 0.12f;
+                data[i] = Mathf.Clamp((f1 * 0.45f + f2 * 0.45f + f3 + f4) * 0.45f, -1f, 1f);
+            }
+
+            AudioClip clip = AudioClip.Create(name, count, 1, sr, false);
+            clip.SetData(data, 0);
+            _ownedClips.Add(clip);
+            return clip;
+        }
+
+        public AudioClip CreateSaberDeflectClip(string name = "SFX_SaberDeflect")
+        {
+            const int sr = 44100;
+            int count = Mathf.RoundToInt(sr * 0.24f);
+            float[] data = new float[count];
+            var rng = new System.Random(501);
+            float phase = 0f;
+
+            for (int i = 0; i < count; i++)
+            {
+                float t = (float)i / count;
+                float freq = Mathf.Lerp(2900f, 380f, Mathf.Pow(t, 0.3f));
+                phase += (2f * Mathf.PI * freq) / sr;
+                float zap = (Mathf.Sin(phase) + Mathf.Sin(phase * 1.49f) * 0.5f) * Mathf.Exp(-t * 9f);
+                float crackle = ((float)rng.NextDouble() * 2f - 1f) * Mathf.Exp(-t * 18f) * 0.6f;
+                data[i] = Mathf.Clamp((zap * 0.65f + crackle) * 0.85f, -1f, 1f);
             }
 
             AudioClip clip = AudioClip.Create(name, count, 1, sr, false);

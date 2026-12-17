@@ -32,11 +32,28 @@ namespace SWBF2VR.Core
         private LocalConfig _config;
         private LoadedWorldResult _currentWorld;
         private ConquestManager _conquest;
+        private SwbfMusicStreamer _musicStreamer;
+        private QuestPerformanceOptimizer _perfOptimizer;
+        private CharacterGalleryManager _gallery;
         private readonly List<string> _discoveredMaps = new List<string>();
         private int _currentMapIndex = -1;
 
+        public SwbfMusicStreamer MusicStreamer => _musicStreamer;
+        public QuestPerformanceOptimizer PerfOptimizer => _perfOptimizer;
+        public CharacterGalleryManager Gallery => _gallery;
+
         private void Start()
         {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            // Standalone Meta Quest performance tuning
+            Application.targetFrameRate = 90;
+            QualitySettings.vSyncCount = 0;
+            if (UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline is UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset urp)
+            {
+                urp.shadowDistance = Mathf.Min(urp.shadowDistance, 60f);
+            }
+#endif
+
             _config = LocalConfig.Load();
             if (!string.IsNullOrWhiteSpace(OverrideGameInstallPath))
             {
@@ -50,13 +67,84 @@ namespace SWBF2VR.Core
             string lvlRoot = _config.GetLvlPcRoot();
             if (string.IsNullOrWhiteSpace(lvlRoot) || !Directory.Exists(lvlRoot))
             {
-                Debug.LogError($"[SWBF2VR] SWBF2 _lvl_pc directory not found: '{lvlRoot}'. Set 'gameInstallPath' in local_config.json.");
+                string expected = Path.Combine(Application.persistentDataPath, "GameData", "data", "_lvl_pc");
+                Debug.LogError($"[SWBF2VR] SWBF2 _lvl_pc directory not found: '{lvlRoot}'. Expected on Quest: '{expected}'.");
+                ShowMissingDataNotice(expected);
                 return;
             }
 
             DiscoverMaps(lvlRoot);
             EnsureVrSystems();
-            LoadMap(_config.defaultMapLvl);
+
+            string initialMap = _config.defaultMapLvl;
+            string initialMapFull = string.IsNullOrWhiteSpace(initialMap)
+                ? string.Empty
+                : Path.Combine(lvlRoot, initialMap.Replace('/', Path.DirectorySeparatorChar));
+            if ((string.IsNullOrWhiteSpace(initialMap) || !File.Exists(initialMapFull)) && _discoveredMaps.Count > 0)
+            {
+                Debug.LogWarning($"[SWBF2VR] Default map '{initialMap}' not found; falling back to '{_discoveredMaps[0]}'.");
+                initialMap = _discoveredMaps[0];
+            }
+
+            if (string.IsNullOrWhiteSpace(initialMap))
+            {
+                ShowMissingDataNotice(lvlRoot);
+                return;
+            }
+
+            LoadMap(initialMap);
+        }
+
+        private void ShowMissingDataNotice(string expectedLvlPath)
+        {
+            if (PlayerRig == null) PlayerRig = FindFirstObjectByType<VRPlayerRig>();
+            if (PlayerRig != null)
+            {
+                // Prevent gravity from pulling the player through the empty void while reading the notice
+                PlayerRig.FreezeMovement = true;
+            }
+
+            Vector3 camPos = PlayerRig != null && PlayerRig.PlayerCamera != null
+                ? PlayerRig.PlayerCamera.transform.position
+                : new Vector3(0f, 1.5f, 0f);
+            Vector3 forward = PlayerRig != null && PlayerRig.PlayerCamera != null
+                ? PlayerRig.PlayerCamera.transform.forward
+                : Vector3.forward;
+            forward.y = 0f;
+            if (forward.sqrMagnitude < 0.001f) forward = Vector3.forward;
+            forward.Normalize();
+
+            var panel = new GameObject("SWBF2_MissingDataNotice");
+            panel.transform.position = camPos + forward * 2.2f;
+            panel.transform.rotation = Quaternion.LookRotation(forward, Vector3.up);
+
+            var bg = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            bg.transform.SetParent(panel.transform, false);
+            bg.transform.localScale = new Vector3(2.4f, 1.2f, 1f);
+            Destroy(bg.GetComponent<Collider>());
+            Shader unlit = Shader.Find("Universal Render Pipeline/Unlit")
+                ?? Shader.Find("Sprites/Default")
+                ?? Shader.Find("Unlit/Color");
+            if (unlit != null)
+            {
+                var mat = new Material(unlit);
+                mat.color = new Color(0.06f, 0.08f, 0.14f, 0.95f);
+                bg.GetComponent<Renderer>().sharedMaterial = mat;
+            }
+
+            var textGo = new GameObject("Text");
+            textGo.transform.SetParent(panel.transform, false);
+            textGo.transform.localPosition = new Vector3(0f, 0f, -0.02f);
+            textGo.transform.localScale = Vector3.one * 0.015f;
+            var tm = textGo.AddComponent<TextMesh>();
+            tm.anchor = TextAnchor.MiddleCenter;
+            tm.alignment = TextAlignment.Center;
+            tm.fontSize = 36;
+            tm.color = Color.white;
+            tm.text = "ClassicFrontVR - Retail Game Files Needed\n\n" +
+                      "Copy your legal SWBF2 (2005) _lvl_pc files to:\n" +
+                      expectedLvlPath + "\n\n" +
+                      "On PC, run: Scripts\\InstallToQuest.ps1";
         }
 
         private void EnsureVrSystems()
@@ -111,6 +199,30 @@ namespace SWBF2VR.Core
                 wristHud.PlayerRig = PlayerRig;
                 wristHud.Conquest = _conquest;
             }
+
+            _musicStreamer = FindFirstObjectByType<SwbfMusicStreamer>();
+            if (_musicStreamer == null)
+            {
+                var musicGo = new GameObject("SWBF2 Music & Ambience");
+                _musicStreamer = musicGo.AddComponent<SwbfMusicStreamer>();
+            }
+            _musicStreamer.InitializeMusic(_config.GetLvlPcRoot());
+
+            _perfOptimizer = FindFirstObjectByType<QuestPerformanceOptimizer>();
+            if (_perfOptimizer == null)
+            {
+                var perfGo = new GameObject("Quest Performance Optimizer");
+                _perfOptimizer = perfGo.AddComponent<QuestPerformanceOptimizer>();
+            }
+
+            _gallery = FindFirstObjectByType<CharacterGalleryManager>();
+            if (_gallery == null)
+            {
+                var galGo = new GameObject("Character Gallery Manager");
+                _gallery = galGo.AddComponent<CharacterGalleryManager>();
+                _gallery.PlayerRig = PlayerRig;
+                _gallery.AutoBuildOnStart = false;
+            }
         }
 
         private void Update()
@@ -130,10 +242,30 @@ namespace SWBF2VR.Core
             }
         }
 
+        public void LoadCharacterGallery()
+        {
+            _conquest?.ClearMatch();
+            _currentWorld?.Dispose();
+            _currentWorld = null;
+            _activeMapLvl = "Character Gallery";
+            _loadedInstanceCount = 0;
+
+            VRBlasterSystem blaster = FindFirstObjectByType<VRBlasterSystem>();
+            if (_gallery != null && blaster != null && blaster.Arsenal != null)
+            {
+                _gallery.BuildGallery(blaster.Arsenal);
+            }
+            else if (_gallery != null)
+            {
+                _gallery.OpenStandaloneGallery();
+            }
+        }
+
         public void LoadMap(string relativeLvlPath)
         {
             if (string.IsNullOrWhiteSpace(relativeLvlPath)) return;
 
+            _gallery?.CloseGallery();
             _conquest?.ClearMatch();
             _currentWorld?.Dispose();
             _currentWorld = null;
@@ -154,6 +286,7 @@ namespace SWBF2VR.Core
                 }
 
                 _conquest?.StartMatchForWorld(_currentWorld);
+                _musicStreamer?.StartAmbienceForMap(lvlRoot, relativeLvlPath);
             }
             catch (Exception ex)
             {

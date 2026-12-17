@@ -3,6 +3,8 @@ local_config.json
 
 # Built native libraries & CMake build directories
 Native/*/build/
+Native/build*/
+Builds/
 UnityProject/Assets/Plugins/x86_64/LibSWBF2.dll
 UnityProject/Assets/Plugins/x86_64/LibSWBF2.pdb
 UnityProject/Assets/Plugins/Android/arm64-v8a/libSWBF2.so

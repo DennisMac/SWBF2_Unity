@@ -345,7 +345,14 @@ namespace SWBF2VR.Loader
                 }
                 else
                 {
-                    resolvedPos = fallbackOrigin;
+                    // Guaranteed safety platform for maps without walkable terrain under origin (e.g., outer-space maps)
+                    resolvedPos = new Vector3(0f, 10f, 0f);
+                    var pad = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    pad.name = "SWBF2_SafetySpawnPad";
+                    pad.transform.SetParent(root.transform, false);
+                    pad.transform.position = resolvedPos - new Vector3(0f, 0.5f, 0f);
+                    pad.transform.localScale = new Vector3(12f, 1f, 12f);
+                    Debug.LogWarning($"[SWBF2VR] No grounded spawn found in '{mapLvlRelativePath}'; created safety spawn platform.");
                 }
                 resolvedRot = Quaternion.identity;
             }

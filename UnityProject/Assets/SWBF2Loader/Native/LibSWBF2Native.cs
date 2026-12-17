@@ -104,6 +104,16 @@ namespace SWBF2VR.Loader.Native
         PlanSet = 12
     }
 
+    public enum ESoundFormat : uint
+    {
+        PCM8 = 1,
+        PCM16 = 2,
+        VAG = 3,
+        XADPCM = 4,
+        IMAADPCM = 5,
+        Unity = 6
+    }
+
     public enum WorldChildList : byte
     {
         Instances = 0,
@@ -155,7 +165,9 @@ namespace SWBF2VR.Loader.Native
         public static Vector3 ToUnityPos(SwbfVec3 v) => new Vector3(-v.X, v.Y, v.Z);
         public static Vector3 ToUnityNormal(SwbfVec3 v) => new Vector3(-v.X, v.Y, v.Z);
         public static Quaternion ToUnityRot(SwbfVec4 q) => new Quaternion(q.X, -q.Y, -q.Z, q.W);
-        public static Vector2 ToUnityUV(SwbfVec2 uv) => new Vector2(uv.X, uv.Y);
+        // TextureImporter flips Direct3D top-down texture rows into Unity bottom-up rows,
+        // so V must also be inverted (1 - V) to sample the exact original texel.
+        public static Vector2 ToUnityUV(SwbfVec2 uv) => new Vector2(uv.X, 1f - uv.Y);
 
         public static string PtrToAnsiString(IntPtr ptr)
         {
@@ -178,6 +190,38 @@ namespace SWBF2VR.Loader.Native
                 hash *= prime;
             }
             return hash;
+        }
+
+        private static uint[] _crc32Table;
+
+        /// <summary>
+        /// Lowercase CRC-32 matching LibSWBF2::CRC::CalcLowerCRC (used by ZAABIN animation & bone CRCs).
+        /// </summary>
+        public static uint Crc32Lower(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return 0;
+            if (_crc32Table == null)
+            {
+                _crc32Table = new uint[256];
+                for (uint i = 0; i < 256; i++)
+                {
+                    uint c = i << 24;
+                    for (int j = 0; j < 8; j++)
+                    {
+                        c = (c & 0x80000000u) != 0 ? ((c << 1) ^ 0x04C11DB7u) : (c << 1);
+                    }
+                    _crc32Table[i] = c;
+                }
+            }
+
+            uint crc = 0xFFFFFFFFu;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
+                crc = (crc << 8) ^ _crc32Table[((crc >> 24) ^ (byte)ch) & 0xFF];
+            }
+            return ~crc;
         }
     }
 
@@ -312,6 +356,28 @@ namespace SWBF2VR.Loader.Native
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         public static extern byte SoundBank_GetSounds(IntPtr bank, out IntPtr soundsOut, out uint numSounds, out uint soundInc);
+
+        // AnimationBank (ZAABIN)
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern IntPtr AnimationBank_GetAnimationCRCs(IntPtr bankPtr, out int numCRCs);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern IntPtr AnimationBank_GetBoneCRCs(IntPtr bankPtr, uint animCRC, out int numCRCs);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public static extern bool AnimationBank_GetAnimationMetadata(IntPtr bankPtr, uint animCRC, out int numFrames, out int numBones);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public static extern bool AnimationBank_GetCurve(
+            IntPtr bankPtr,
+            uint animCRC,
+            uint boneCRC,
+            uint component,
+            out IntPtr indicesBuffer,
+            out IntPtr valuesBuffer,
+            out int numKeys);
 
         // World
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
@@ -471,5 +537,60 @@ namespace SWBF2VR.Loader.Native
             out IntPtr rotOut,
             out IntPtr nameOut,
             out IntPtr typeOut);
+
+        // FileReader & Streaming Level (SoundStream music / planet ambience)
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+        public static extern IntPtr FileReader_FromFile(string path, [MarshalAs(UnmanagedType.I1)] bool useMemoryMapping);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern void FileReader_Delete(IntPtr readerPtr);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern IntPtr Level_FromStream(IntPtr streamReader);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern IntPtr Level_FindAndIndexSoundStream(IntPtr level, IntPtr streamReader, uint streamNameHash);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern void Level_Destroy(IntPtr level);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern byte SoundStream_FetchAllFields(
+            IntPtr str,
+            out uint nameOut,
+            out byte hasDataOut,
+            out uint formatOut,
+            out uint numChannelsOut,
+            out uint numSubstreamsOut,
+            out uint substreamInterleaveOut);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern byte SoundStream_GetSounds(
+            IntPtr str,
+            out IntPtr soundsOut,
+            out uint numSounds,
+            out uint soundInc);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public static extern bool SoundStream_SetFileReader(IntPtr str, IntPtr readerPtr);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public static extern bool SoundStream_SetStreamBuffer(IntPtr str, IntPtr bufferPtr, int bufferLength);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public static extern bool SoundStream_SetSegment(IntPtr str, uint segmentNameHash);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int SoundStream_SampleReadMethod(
+            IntPtr str,
+            IntPtr samplesBuf,
+            int samplesBufLengthBytes,
+            int numToRead,
+            ESoundFormat format,
+            out int numBytesRead,
+            [MarshalAs(UnmanagedType.I1)] bool readSamples);
     }
 }

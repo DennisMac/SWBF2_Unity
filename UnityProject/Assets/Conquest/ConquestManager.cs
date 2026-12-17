@@ -5,13 +5,25 @@ using SWBF2VR.Loader;
 
 namespace SWBF2VR.Conquest
 {
+    public enum EraSelectionMode
+    {
+        Auto,
+        CloneWars,
+        GalacticCivilWar
+    }
+
     /// <summary>
     /// Runs an Instant Action Conquest battle on any loaded SWBF2 map:
-    /// Command Post captures, 8v8 Stormtrooper vs Clone/Rebel squads, ticket bleed,
-    /// player health/regeneration, and victory/defeat flow.
+    /// Command Post captures, era-accurate Republic vs CIS and Rebel vs Empire squads,
+    /// ticket bleed, player health/regeneration, and victory/defeat flow.
     /// </summary>
     public class ConquestManager : MonoBehaviour
     {
+        private static readonly HashSet<string> CloneWarsPlanets = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase)
+        {
+            "kam", "geo", "cor", "kas", "fel", "myg", "mus", "uta", "nab", "pol"
+        };
+
         [Header("References")]
         public VRPlayerRig PlayerRig;
         public BlasterBoltPool BoltPool;
@@ -21,11 +33,31 @@ namespace SWBF2VR.Conquest
         public int BotsPerTeam = 8;
         public int StartingTickets = 100;
         public float BotSpawnInterval = 2.0f;
+        public EraSelectionMode EraMode = EraSelectionMode.Auto;
 
         [Header("Player Health")]
         public float MaxPlayerHealth = 100f;
         public float ShieldRegenDelay = 4.0f;
         public float ShieldRegenRate = 18f;
+
+        public SwbfEra ActiveEra { get; private set; } = SwbfEra.GalacticCivilWar;
+        public SwbfFaction Team1Faction { get; private set; } = SwbfFaction.Rebels;
+        public SwbfFaction Team2Faction { get; private set; } = SwbfFaction.Empire;
+        public string Team1ShortName => Team1Faction == SwbfFaction.Republic ? "REP" : "REB";
+        public string Team2ShortName => Team2Faction == SwbfFaction.CIS ? "CIS" : "IMP";
+        public string EraDisplayLabel
+        {
+            get
+            {
+                string activeTag = ActiveEra == SwbfEra.CloneWars ? "CW" : "GCW";
+                return EraMode switch
+                {
+                    EraSelectionMode.CloneWars => "Era: Clone Wars",
+                    EraSelectionMode.GalacticCivilWar => "Era: Civil War",
+                    _ => $"Era: Auto ({activeTag})"
+                };
+            }
+        }
 
         public int Team1Tickets { get; private set; }
         public int Team2Tickets { get; private set; }
@@ -42,6 +74,7 @@ namespace SWBF2VR.Conquest
         private readonly List<SoldierBot> _team1Bots = new List<SoldierBot>();
         private readonly List<SoldierBot> _team2Bots = new List<SoldierBot>();
         private GameObject _conquestRoot;
+        private LoadedWorldResult _activeWorld;
 
         private float _spawnTimer;
         private float _bleedTimer;
@@ -50,17 +83,25 @@ namespace SWBF2VR.Conquest
 
         private void Awake()
         {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            // Smooth standalone Meta Quest default (still adjustable 4v4 / 8v8 / 12v12 in the VR Menu)
+            BotsPerTeam = Mathf.Min(BotsPerTeam, 6);
+#endif
             PlayerHealth = MaxPlayerHealth;
         }
 
         public void StartMatchForWorld(LoadedWorldResult world)
         {
             ClearMatch();
+            _activeWorld = world;
             if (world == null) return;
 
             if (PlayerRig == null) PlayerRig = FindFirstObjectByType<VRPlayerRig>();
             if (BoltPool == null) BoltPool = FindFirstObjectByType<BlasterBoltPool>();
             if (BlasterSystem == null) BlasterSystem = FindFirstObjectByType<VRBlasterSystem>();
+
+            ResolveActiveEra(world.WorldName);
+            BlasterSystem?.EquipDefaultWeaponForFaction(Team1Faction);
 
             _conquestRoot = new GameObject("Conquest_MatchRoot");
             Team1Tickets = StartingTickets;
@@ -101,16 +142,63 @@ namespace SWBF2VR.Conquest
                 EnsureTeamHasCP(1);
                 EnsureTeamHasCP(2);
 
-                // Spawn VR player cleanly at a friendly Command Post
+                // Spawn VR player cleanly at a verified grounded friendly Command Post
+                // (or keep WorldImporter's verified SuggestedSpawnPoint if no CP has solid floor)
                 CommandPostZone startCp = FindFirstCPForTeam(1);
-                if (startCp != null && PlayerRig != null)
+                if (startCp != null && PlayerRig != null && startCp.TryGetGroundedSpawnPoint(out Vector3 cpSpawn))
                 {
-                    PlayerRig.TeleportTo(startCp.GetSpawnPoint(), startCp.transform.rotation);
+                    PlayerRig.TeleportTo(cpSpawn, startCp.transform.rotation);
                 }
             }
 
             RecountCommandPosts();
-            Debug.Log($"[SWBF2VR] Conquest started on '{world.WorldName}': {_commandPosts.Count} Command Posts, {BotsPerTeam}v{BotsPerTeam} bots.");
+            Debug.Log($"[SWBF2VR] Conquest started on '{world.WorldName}' ({ActiveEra}: {Team1Faction} vs {Team2Faction}): {_commandPosts.Count} Command Posts, {BotsPerTeam}v{BotsPerTeam} bots.");
+        }
+
+        private void ResolveActiveEra(string worldName)
+        {
+            if (EraMode == EraSelectionMode.CloneWars)
+            {
+                ActiveEra = SwbfEra.CloneWars;
+            }
+            else if (EraMode == EraSelectionMode.GalacticCivilWar)
+            {
+                ActiveEra = SwbfEra.GalacticCivilWar;
+            }
+            else
+            {
+                string planet = string.Empty;
+                if (!string.IsNullOrWhiteSpace(worldName))
+                {
+                    string norm = worldName.Replace('\\', '/');
+                    int slash = norm.IndexOf('/');
+                    planet = slash > 0 ? norm.Substring(0, slash) : norm.Substring(0, Mathf.Min(3, norm.Length));
+                }
+                ActiveEra = CloneWarsPlanets.Contains(planet) ? SwbfEra.CloneWars : SwbfEra.GalacticCivilWar;
+            }
+
+            if (ActiveEra == SwbfEra.CloneWars)
+            {
+                Team1Faction = SwbfFaction.Republic;
+                Team2Faction = SwbfFaction.CIS;
+            }
+            else
+            {
+                Team1Faction = SwbfFaction.Rebels;
+                Team2Faction = SwbfFaction.Empire;
+            }
+        }
+
+        public void CycleEraMode()
+        {
+            EraMode = EraMode switch
+            {
+                EraSelectionMode.Auto => EraSelectionMode.CloneWars,
+                EraSelectionMode.CloneWars => EraSelectionMode.GalacticCivilWar,
+                _ => EraSelectionMode.Auto
+            };
+            Debug.Log($"[SWBF2VR] Era mode switched to {EraMode}. Restarting match with new factions.");
+            RestartMatch();
         }
 
         private void EnsureTeamHasCP(int team)
@@ -206,6 +294,22 @@ namespace SWBF2VR.Conquest
             }
         }
 
+        public void RestartMatch()
+        {
+            if (_activeWorld != null)
+            {
+                StartMatchForWorld(_activeWorld);
+            }
+        }
+
+        public void CycleSquadSize()
+        {
+            if (BotsPerTeam <= 4) BotsPerTeam = 8;
+            else if (BotsPerTeam <= 8) BotsPerTeam = 12;
+            else BotsPerTeam = 4;
+            Debug.Log($"[SWBF2VR] Squad size set to {BotsPerTeam}v{BotsPerTeam}.");
+        }
+
         private void TrySpawnBot(int team)
         {
             List<CommandPostZone> owned = new List<CommandPostZone>();
@@ -218,25 +322,90 @@ namespace SWBF2VR.Conquest
             CommandPostZone cp = owned[Random.Range(0, owned.Count)];
             Vector3 spawnPos = cp.GetSpawnPoint();
 
+            // Pick squad class mix: ~60% Assault, ~20% Scout Sniper, ~20% Heavy Rocket Trooper
+            float roll = Random.value;
+            BotClass role = roll < 0.60f ? BotClass.Assault : (roll < 0.80f ? BotClass.Sniper : BotClass.Heavy);
+
             WeaponArsenalLoader arsenal = BlasterSystem != null ? BlasterSystem.Arsenal : null;
-            ImportedModel soldierModel = team == 1 ? arsenal?.FriendlySoldierModel : arsenal?.EnemySoldierModel;
+            SwbfFaction faction = team == 1 ? Team1Faction : Team2Faction;
+            FactionLoadout loadout = arsenal?.GetFactionLoadout(faction);
+
+            ImportedModel soldierModel = null;
             WeaponDefinition weapon = null;
-            if (arsenal != null && arsenal.Weapons.Count > 0)
+            bool isDroid = loadout != null && loadout.IsDroid;
+
+            if (loadout != null)
             {
-                // Team 1 uses DC-15A Clone Rifle (index 1), Team 2 uses E-11 Blaster Rifle (index 0)
-                weapon = team == 1 && arsenal.Weapons.Count > 1 ? arsenal.Weapons[1] : arsenal.Weapons[0];
+                if (role == BotClass.Sniper)
+                {
+                    soldierModel = loadout.SniperModel ?? loadout.AssaultModel;
+                    weapon = loadout.SniperWeapon ?? loadout.AssaultWeapon;
+                }
+                else if (role == BotClass.Heavy)
+                {
+                    soldierModel = loadout.HeavyModel ?? loadout.AssaultModel;
+                    weapon = loadout.HeavyWeapon ?? loadout.AssaultWeapon;
+                }
+                else
+                {
+                    soldierModel = loadout.AssaultModel;
+                    weapon = loadout.AssaultWeapon;
+                }
+            }
+            else if (arsenal != null)
+            {
+                soldierModel = role == BotClass.Sniper
+                    ? (team == 1 ? arsenal.FriendlySniperModel : arsenal.EnemySniperModel)
+                    : (team == 1 ? arsenal.FriendlySoldierModel : arsenal.EnemySoldierModel);
+                if (arsenal.Weapons.Count > 0)
+                {
+                    weapon = team == 1 && arsenal.Weapons.Count > 1 ? arsenal.Weapons[1] : arsenal.Weapons[0];
+                }
             }
 
-            var botGo = new GameObject(team == 1 ? $"CloneTrooper_{_team1Bots.Count}" : $"Stormtrooper_{_team2Bots.Count}");
+            string prefix = loadout != null ? loadout.ShortName : (team == 1 ? "Team1" : "Team2");
+            var botGo = new GameObject($"{prefix}_{role}_{(team == 1 ? _team1Bots.Count : _team2Bots.Count)}");
             botGo.transform.SetParent(_conquestRoot.transform, false);
             botGo.transform.position = spawnPos;
             botGo.transform.rotation = Quaternion.Euler(0f, Random.Range(0f, 360f), 0f);
 
             var bot = botGo.AddComponent<SoldierBot>();
-            bot.Initialize(this, BoltPool, team, soldierModel, weapon);
+            bot.Initialize(this, BoltPool, team, role, soldierModel, weapon, arsenal?.HumanAnimations, isDroid, arsenal?.DroidHitSounds);
 
             if (team == 1) _team1Bots.Add(bot);
             else _team2Bots.Add(bot);
+        }
+
+        public bool TryFindEnemyInCone(Vector3 origin, Vector3 forward, float maxRange, float maxAngleDeg, out Vector3 aimPoint)
+        {
+            aimPoint = Vector3.zero;
+            float minDot = Mathf.Cos(maxAngleDeg * Mathf.Deg2Rad);
+            float bestScore = float.MinValue;
+            bool found = false;
+
+            for (int i = 0; i < _team2Bots.Count; i++)
+            {
+                SoldierBot b = _team2Bots[i];
+                if (b == null || !b.IsAlive) continue;
+
+                Vector3 pt = b.GetTargetAimPoint();
+                Vector3 toBot = pt - origin;
+                float dist = toBot.magnitude;
+                if (dist < 1f || dist > maxRange) continue;
+
+                float dot = Vector3.Dot(forward, toBot / dist);
+                if (dot >= minDot)
+                {
+                    float score = dot - dist * 0.002f;
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        aimPoint = pt;
+                        found = true;
+                    }
+                }
+            }
+            return found;
         }
 
         public Transform FindNearestVisibleEnemy(SoldierBot seeker, float maxRange)
@@ -328,9 +497,9 @@ namespace SWBF2VR.Conquest
                 Team1Tickets = Mathf.Max(0, Team1Tickets - 1);
                 PlayerHealth = MaxPlayerHealth;
                 CommandPostZone cp = FindFirstCPForTeam(1);
-                if (cp != null && PlayerRig != null)
+                if (cp != null && PlayerRig != null && cp.TryGetGroundedSpawnPoint(out Vector3 cpSpawn))
                 {
-                    PlayerRig.TeleportTo(cp.GetSpawnPoint(), cp.transform.rotation);
+                    PlayerRig.TeleportTo(cpSpawn, cp.transform.rotation);
                 }
                 else
                 {
@@ -366,11 +535,15 @@ namespace SWBF2VR.Conquest
         {
             RecountCommandPosts();
             WeaponArsenalLoader arsenal = BlasterSystem != null ? BlasterSystem.Arsenal : null;
-            if (arsenal != null && arsenal.CaptureSound != null && newTeam != 0)
+            if (arsenal != null && newTeam != 0)
             {
-                BlasterBoltPool.PlayOneShot3D(cp.transform.position, arsenal.CaptureSound, 0.85f, 12f, 150f, newTeam == 1 ? 1.0f : 0.75f);
+                AudioClip cpClip = newTeam == 1 ? arsenal.CaptureSound : (arsenal.LostSound ?? arsenal.CaptureSound);
+                if (cpClip != null)
+                {
+                    BlasterBoltPool.PlayOneShot3D(cp.transform.position, cpClip, 0.85f, 12f, 150f, 1.0f);
+                }
             }
-            Debug.Log($"[SWBF2VR] Command Post '{cp.PostName}' captured by Team {newTeam}! (Blue CPs={Team1CommandPosts}, Red CPs={Team2CommandPosts})");
+            Debug.Log($"[SWBF2VR] Command Post '{cp.PostName}' captured by {(newTeam == 1 ? Team1ShortName : Team2ShortName)}! ({Team1ShortName} CPs={Team1CommandPosts}, {Team2ShortName} CPs={Team2CommandPosts})");
             CheckVictoryCondition();
         }
 

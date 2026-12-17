@@ -31,10 +31,10 @@ namespace SWBF2VR.Loader
 
         public ushort QueueLvlRelative(string relativePath)
         {
-            string fullPath = Path.Combine(LvlPcRoot, relativePath.Replace('/', Path.DirectorySeparatorChar));
-            if (!File.Exists(fullPath))
+            string fullPath = ResolveLvlPath(relativePath);
+            if (string.IsNullOrEmpty(fullPath))
             {
-                Debug.LogWarning($"[SWBF2VR] LVL not found, skipping: {fullPath}");
+                Debug.LogWarning($"[SWBF2VR] LVL not found, skipping: {Path.Combine(LvlPcRoot, relativePath)}");
                 return ushort.MaxValue;
             }
 
@@ -48,10 +48,10 @@ namespace SWBF2VR.Loader
 
         public ushort QueueLvlFiltered(string relativePath, string[] subLvls)
         {
-            string fullPath = Path.Combine(LvlPcRoot, relativePath.Replace('/', Path.DirectorySeparatorChar));
-            if (!File.Exists(fullPath))
+            string fullPath = ResolveLvlPath(relativePath);
+            if (string.IsNullOrEmpty(fullPath))
             {
-                Debug.LogWarning($"[SWBF2VR] LVL not found, skipping: {fullPath}");
+                Debug.LogWarning($"[SWBF2VR] LVL not found, skipping: {Path.Combine(LvlPcRoot, relativePath)}");
                 return ushort.MaxValue;
             }
 
@@ -63,6 +63,39 @@ namespace SWBF2VR.Loader
                 _handles.Add(handle);
             }
             return handle;
+        }
+
+        /// <summary>
+        /// Resolves a relative .lvl path under LvlPcRoot with a case-insensitive fallback for Android/Linux filesystems.
+        /// </summary>
+        private string ResolveLvlPath(string relativePath)
+        {
+            if (string.IsNullOrWhiteSpace(relativePath) || string.IsNullOrWhiteSpace(LvlPcRoot))
+                return null;
+
+            string direct = Path.Combine(LvlPcRoot, relativePath.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(direct))
+                return direct;
+
+            string current = LvlPcRoot;
+            string[] parts = relativePath.Replace('\\', '/').Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (!Directory.Exists(current)) return null;
+                bool isLast = i == parts.Length - 1;
+                string match = null;
+                foreach (string entry in isLast ? Directory.GetFiles(current) : Directory.GetDirectories(current))
+                {
+                    if (string.Equals(Path.GetFileName(entry), parts[i], StringComparison.OrdinalIgnoreCase))
+                    {
+                        match = entry;
+                        break;
+                    }
+                }
+                if (match == null) return null;
+                current = match;
+            }
+            return File.Exists(current) ? current : null;
         }
 
         /// <summary>

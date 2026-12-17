@@ -26,7 +26,11 @@ namespace SWBF2VR.UI
         private Text _captureText;
         private Image _captureBarFill;
         private GameObject _captureRow;
+        private GameObject _forceRow;
+        private Image _forceFill;
+        private Text _forceText;
         private Text _statusBanner;
+        private QuestPerformanceOptimizer _perfOptimizer;
 
         private Font _font;
 
@@ -100,11 +104,25 @@ namespace SWBF2VR.UI
 
             if (_ticketsText != null)
             {
-                _ticketsText.text = $"BLUE {Conquest.Team1Tickets}   |   RED {Conquest.Team2Tickets}";
+                _ticketsText.text = $"{Conquest.Team1ShortName} {Conquest.Team1Tickets}   |   {Conquest.Team2ShortName} {Conquest.Team2Tickets}";
             }
             if (_statsText != null)
             {
-                _statsText.text = $"CPs {Conquest.Team1CommandPosts}/{Conquest.TotalCommandPosts}   •   Kills {Conquest.PlayerKills}";
+                if (_perfOptimizer == null) _perfOptimizer = FindFirstObjectByType<QuestPerformanceOptimizer>();
+                string fpsTag = _perfOptimizer != null ? $"   •   {_perfOptimizer.CurrentFps} FPS" : "";
+                _statsText.text = $"CPs {Conquest.Team1CommandPosts}/{Conquest.TotalCommandPosts}   •   Kills {Conquest.PlayerKills}{fpsTag}";
+            }
+
+            // Show Force Energy bar whenever holding the Jedi Lightsaber (and not showing capture/end banner)
+            VRLightsaber saber = VRLightsaber.ActiveInstance;
+            bool showForce = saber != null && saber.IsEquipped && Conquest.PlayerActiveCP == null && string.IsNullOrEmpty(Conquest.MatchStatus);
+            if (_forceRow != null) _forceRow.SetActive(showForce);
+            if (showForce)
+            {
+                if (_forceFill != null)
+                    _forceFill.rectTransform.localScale = new Vector3(saber.ForceFraction, 1f, 1f);
+                if (_forceText != null)
+                    _forceText.text = $"FORCE {Mathf.FloorToInt(saber.ForceEnergy)}";
             }
 
             CommandPostZone cp = Conquest.PlayerActiveCP;
@@ -177,6 +195,19 @@ namespace SWBF2VR.UI
             _captureBarFill.rectTransform.pivot = new Vector2(0f, 0.5f);
             _captureBarFill.rectTransform.anchoredPosition = new Vector2(-152f, 0f);
             _captureRow.SetActive(false);
+
+            // Jedi Force Energy bar (shown at bottom when wielding Lightsaber and not capturing)
+            _forceRow = new GameObject("ForceRow");
+            _forceRow.transform.SetParent(_hudRoot.transform, false);
+            var forceRt = _forceRow.AddComponent<RectTransform>();
+            forceRt.anchoredPosition = new Vector2(0f, -66f);
+            forceRt.sizeDelta = new Vector2(320f, 24f);
+            var forceBg = CreateRect(_forceRow.transform, "ForceBg", Vector2.zero, new Vector2(320f, 22f), new Color(0.08f, 0.14f, 0.24f));
+            _forceFill = CreateRect(forceBg.transform, "ForceFill", Vector2.zero, new Vector2(314f, 16f), new Color(0.22f, 0.72f, 1.0f));
+            _forceFill.rectTransform.pivot = new Vector2(0f, 0.5f);
+            _forceFill.rectTransform.anchoredPosition = new Vector2(-157f, 0f);
+            _forceText = CreateText(forceBg.transform, "ForceText", "FORCE 100", 14, TextAnchor.MiddleCenter, Vector2.zero, new Vector2(310f, 20f), Color.white);
+            _forceRow.SetActive(false);
 
             // Victory/Defeat banner
             _statusBanner = CreateText(_hudRoot.transform, "StatusBanner", "", 30, TextAnchor.MiddleCenter,

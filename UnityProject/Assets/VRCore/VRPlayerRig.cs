@@ -17,6 +17,7 @@ namespace SWBF2VR.Core
         public Camera PlayerCamera;
         public Transform LeftHand;
         public Transform RightHand;
+        public bool FreezeMovement { get; set; }
 
         [Header("Locomotion")]
         public float MoveSpeed = 6.5f;
@@ -26,6 +27,7 @@ namespace SWBF2VR.Core
         public float SmoothTurnSpeed = 95f;
         public float Gravity = -18f;
         public float JumpHeight = 1.4f;
+        public float ForceJumpHeight = 3.6f;
         public float DesktopEyeHeight = 1.68f;
         public float MouseSensitivity = 0.2f;
 
@@ -151,6 +153,14 @@ namespace SWBF2VR.Core
             }
 
             bool xrActive = IsXrActive();
+            if (FreezeMovement)
+            {
+                // Freeze player in place (zero gravity) while VR Menu is open so menu buttons are always steady & clickable
+                if (xrActive) UpdateXrHands();
+                _verticalVelocity = 0f;
+                return;
+            }
+
             Vector2 moveInput = Vector2.zero;
             bool sprinting = false;
             bool jumpPressedNow = false;
@@ -189,7 +199,11 @@ namespace SWBF2VR.Core
 
             if (jumpTriggered && _coyoteTimer > 0f)
             {
-                _verticalVelocity = Mathf.Sqrt(2f * Mathf.Abs(Gravity) * Mathf.Max(0.2f, JumpHeight));
+                bool forceLeap = VRLightsaber.ActiveInstance != null
+                    && VRLightsaber.ActiveInstance.IsEquipped
+                    && VRLightsaber.ActiveInstance.TryConsumeForceJump();
+                float height = forceLeap ? ForceJumpHeight : JumpHeight;
+                _verticalVelocity = Mathf.Sqrt(2f * Mathf.Abs(Gravity) * Mathf.Max(0.2f, height));
                 _coyoteTimer = 0f;
             }
             else if (!_cc.isGrounded)

@@ -4,6 +4,7 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
 using UnityEngine.XR;
+using SWBF2VR.Conquest;
 using SWBF2VR.Core;
 
 namespace SWBF2VR.UI
@@ -17,6 +18,7 @@ namespace SWBF2VR.UI
     {
         public WorldBootstrapper Bootstrapper;
         public VRPlayerRig PlayerRig;
+        public ConquestManager Conquest;
 
         public bool IsOpen { get; private set; }
 
@@ -67,6 +69,11 @@ namespace SWBF2VR.UI
         private MenuButtonEntry _turnBtn;
         private MenuButtonEntry _heightBtn;
         private MenuButtonEntry _speedBtn;
+        private MenuButtonEntry _squadSizeBtn;
+        private MenuButtonEntry _eraBtn;
+        private MenuButtonEntry _musicBtn;
+        private MenuButtonEntry _perfBtn;
+        private VRBlasterSystem _blasterSystem;
         private readonly List<MenuButtonEntry> _mapButtons = new List<MenuButtonEntry>();
         private readonly List<MenuButtonEntry> _allButtons = new List<MenuButtonEntry>();
         private MenuButtonEntry _hoveredButton;
@@ -81,6 +88,7 @@ namespace SWBF2VR.UI
         {
             if (Bootstrapper == null) Bootstrapper = FindFirstObjectByType<WorldBootstrapper>();
             if (PlayerRig == null) PlayerRig = FindFirstObjectByType<VRPlayerRig>();
+            if (Conquest == null) Conquest = FindFirstObjectByType<ConquestManager>();
 
             _font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
             if (_font == null) _font = Resources.GetBuiltinResource<Font>("Arial.ttf");
@@ -102,22 +110,20 @@ namespace SWBF2VR.UI
         /// <summary>
         /// Keeps the open VR menu within reach if the player walks away or falls (never left behind).
         /// </summary>
+        private void OnDisable()
+        {
+            if (PlayerRig != null) PlayerRig.FreezeMovement = false;
+        }
+
         private void KeepMenuReachable()
         {
             Camera cam = PlayerRig != null && PlayerRig.PlayerCamera != null ? PlayerRig.PlayerCamera : Camera.main;
             if (cam == null || _menuRoot == null) return;
 
             Vector3 delta = _menuRoot.transform.position - cam.transform.position;
-            if (delta.sqrMagnitude > 3.2f * 3.2f || Mathf.Abs(delta.y) > 1.25f)
+            if (delta.sqrMagnitude > 2.6f * 2.6f || Mathf.Abs(delta.y) > 0.9f)
             {
-                Vector3 flatForward = Vector3.ProjectOnPlane(cam.transform.forward, Vector3.up);
-                if (flatForward.sqrMagnitude < 0.001f) flatForward = Vector3.forward;
-                flatForward.Normalize();
-
-                Vector3 targetPos = cam.transform.position + flatForward * 1.65f + Vector3.down * 0.05f;
-                Quaternion targetRot = Quaternion.LookRotation(flatForward, Vector3.up);
-                _menuRoot.transform.position = Vector3.Lerp(_menuRoot.transform.position, targetPos, Time.deltaTime * 10f);
-                _menuRoot.transform.rotation = Quaternion.Slerp(_menuRoot.transform.rotation, targetRot, Time.deltaTime * 10f);
+                PositionMenuInFrontOfPlayer();
             }
         }
 
@@ -152,6 +158,7 @@ namespace SWBF2VR.UI
             IsOpen = open;
             if (_menuRoot != null) _menuRoot.SetActive(open);
             if (_laser != null) _laser.enabled = open;
+            if (PlayerRig != null) PlayerRig.FreezeMovement = open;
 
             if (open)
             {
@@ -184,7 +191,8 @@ namespace SWBF2VR.UI
             if (_headerText != null)
             {
                 string current = string.IsNullOrEmpty(Bootstrapper.ActiveMapLvl) ? "None" : GetDisplayName(Bootstrapper.ActiveMapLvl);
-                _headerText.text = $"CLASSICFRONT VR  |  Active: {current}";
+                string matchTag = (Conquest != null && !string.IsNullOrEmpty(Conquest.MatchStatus)) ? $"  [{Conquest.MatchStatus}]" : "";
+                _headerText.text = $"CLASSICFRONT VR  |  {current}{matchTag}";
             }
             if (_pageText != null)
             {
@@ -215,6 +223,24 @@ namespace SWBF2VR.UI
                     btn.Go.SetActive(false);
                     btn.OnClick = null;
                 }
+            }
+
+            if (Conquest == null) Conquest = FindFirstObjectByType<ConquestManager>();
+            if (_blasterSystem == null) _blasterSystem = FindFirstObjectByType<VRBlasterSystem>();
+            if (Conquest != null)
+            {
+                if (_squadSizeBtn != null)
+                    _squadSizeBtn.Label.text = $"Squads: {Conquest.BotsPerTeam}v{Conquest.BotsPerTeam}";
+                if (_eraBtn != null)
+                    _eraBtn.Label.text = Conquest.EraDisplayLabel;
+            }
+            if (_musicBtn != null && Bootstrapper != null && Bootstrapper.MusicStreamer != null)
+            {
+                _musicBtn.Label.text = Bootstrapper.MusicStreamer.MusicEnabled ? "Music: ON" : "Music: OFF";
+            }
+            if (_perfBtn != null && Bootstrapper != null && Bootstrapper.PerfOptimizer != null)
+            {
+                _perfBtn.Label.text = Bootstrapper.PerfOptimizer.ShadowsEnabled ? "Shadows: ON" : "Shadows: OFF";
             }
 
             if (PlayerRig != null)
@@ -297,9 +323,22 @@ namespace SWBF2VR.UI
 
             if (triggerNow && !_prevTriggerPressed && _hoveredButton != null)
             {
+                PlayUiClickSound();
                 _hoveredButton.OnClick?.Invoke();
             }
             _prevTriggerPressed = triggerNow;
+        }
+
+        private void PlayUiClickSound()
+        {
+            if (_blasterSystem == null) _blasterSystem = FindFirstObjectByType<VRBlasterSystem>();
+            AudioClip clip = _blasterSystem != null && _blasterSystem.Arsenal != null
+                ? _blasterSystem.Arsenal.UiClickSound
+                : null;
+            if (clip != null && _menuRoot != null)
+            {
+                BlasterBoltPool.PlayOneShot3D(_menuRoot.transform.position, clip, 0.55f, 2f, 20f);
+            }
         }
 
         private void BuildMenuCanvas()
@@ -321,8 +360,8 @@ namespace SWBF2VR.UI
             _headerText = CreateText(_menuRoot.transform, "Header", "CLASSICFRONT VR", 26, TextAnchor.MiddleLeft,
                 new Vector2(0f, 275f), new Vector2(860f, 48f), AccentCyan);
 
-            CreateText(_menuRoot.transform, "Hint", "VR: Point Right Hand + Trigger   |   Left Y/Menu: Toggle   |   Right B: Switch Blaster   |   Left Trigger: Grenade",
-                16, TextAnchor.MiddleLeft, new Vector2(0f, 232f), new Vector2(860f, 28f), new Color(0.75f, 0.85f, 0.95f));
+            CreateText(_menuRoot.transform, "Hint", "Right B: Weapons/Saber | Left Trig: Grenade or Force Push | Right Grip (Saber): Saber Throw | Left X: Jump/Force Leap",
+                15, TextAnchor.MiddleLeft, new Vector2(0f, 232f), new Vector2(860f, 28f), new Color(0.75f, 0.85f, 0.95f));
 
             // 3x4 Map Grid (12 buttons)
             const int cols = 3;
@@ -344,22 +383,56 @@ namespace SWBF2VR.UI
                 }
             }
 
-            // Pagination row
-            CreateButton(_menuRoot.transform, "PrevPageBtn", "< Prev Maps", new Vector2(-300f, -172f), new Vector2(200f, 48f), 19, () =>
+            // Pagination & Character Gallery row
+            CreateButton(_menuRoot.transform, "PrevPageBtn", "< Prev Maps", new Vector2(-344f, -150f), new Vector2(160f, 42f), 16, () =>
             {
                 _pageIndex--;
                 RefreshMenuState();
             });
-            _pageText = CreateText(_menuRoot.transform, "PageText", "Page 1 / 1", 20, TextAnchor.MiddleCenter,
-                new Vector2(0f, -172f), new Vector2(300f, 44f), Color.white);
-            CreateButton(_menuRoot.transform, "NextPageBtn", "Next Maps >", new Vector2(300f, -172f), new Vector2(200f, 48f), 19, () =>
+            _pageText = CreateText(_menuRoot.transform, "PageText", "Page 1 / 1", 17, TextAnchor.MiddleCenter,
+                new Vector2(-110f, -150f), new Vector2(260f, 40f), Color.white);
+            CreateButton(_menuRoot.transform, "NextPageBtn", "Next Maps >", new Vector2(126f, -150f), new Vector2(160f, 42f), 16, () =>
             {
                 _pageIndex++;
                 RefreshMenuState();
             });
+            CreateButton(_menuRoot.transform, "CharGalleryBtn", "Char Gallery", new Vector2(334f, -150f), new Vector2(180f, 42f), 16, () =>
+            {
+                Bootstrapper?.LoadCharacterGallery();
+                SetMenuOpen(false);
+            });
 
-            // Bottom comfort & action bar (5 buttons evenly spaced)
-            _turnBtn = CreateButton(_menuRoot.transform, "TurnModeBtn", "Turn: Snap 30°", new Vector2(-344f, -250f), new Vector2(160f, 54f), 16, () =>
+            // Match, Era & Audio control row (5 buttons evenly spaced)
+            CreateButton(_menuRoot.transform, "RematchBtn", "Rematch", new Vector2(-344f, -204f), new Vector2(160f, 42f), 16, () =>
+            {
+                if (Conquest == null) Conquest = FindFirstObjectByType<ConquestManager>();
+                Conquest?.RestartMatch();
+                SetMenuOpen(false);
+            });
+            _squadSizeBtn = CreateButton(_menuRoot.transform, "SquadSizeBtn", "Squads: 8v8", new Vector2(-172f, -204f), new Vector2(160f, 42f), 16, () =>
+            {
+                if (Conquest == null) Conquest = FindFirstObjectByType<ConquestManager>();
+                Conquest?.CycleSquadSize();
+                RefreshMenuState();
+            });
+            _eraBtn = CreateButton(_menuRoot.transform, "EraBtn", "Era: Auto (GCW)", new Vector2(0f, -204f), new Vector2(160f, 42f), 15, () =>
+            {
+                if (Conquest == null) Conquest = FindFirstObjectByType<ConquestManager>();
+                Conquest?.CycleEraMode();
+                RefreshMenuState();
+            });
+            _musicBtn = CreateButton(_menuRoot.transform, "MusicBtn", "Music: ON", new Vector2(172f, -204f), new Vector2(160f, 42f), 16, () =>
+            {
+                Bootstrapper?.MusicStreamer?.ToggleMusic();
+                RefreshMenuState();
+            });
+            CreateButton(_menuRoot.transform, "NextTrackBtn", "Next Track", new Vector2(344f, -204f), new Vector2(160f, 42f), 16, () =>
+            {
+                Bootstrapper?.MusicStreamer?.NextTrack();
+            });
+
+            // Bottom comfort & performance bar (6 buttons evenly spaced)
+            _turnBtn = CreateButton(_menuRoot.transform, "TurnModeBtn", "Turn: Snap 30°", new Vector2(-362f, -264f), new Vector2(138f, 50f), 14, () =>
             {
                 if (PlayerRig != null)
                 {
@@ -368,7 +441,7 @@ namespace SWBF2VR.UI
                 }
             });
 
-            _heightBtn = CreateButton(_menuRoot.transform, "HeightModeBtn", "Height: Seated", new Vector2(-172f, -250f), new Vector2(160f, 54f), 16, () =>
+            _heightBtn = CreateButton(_menuRoot.transform, "HeightModeBtn", "Height: Seated", new Vector2(-217f, -264f), new Vector2(138f, 50f), 14, () =>
             {
                 if (PlayerRig != null)
                 {
@@ -377,7 +450,7 @@ namespace SWBF2VR.UI
                 }
             });
 
-            _speedBtn = CreateButton(_menuRoot.transform, "SpeedBtn", "Speed: Normal", new Vector2(0f, -250f), new Vector2(160f, 54f), 16, () =>
+            _speedBtn = CreateButton(_menuRoot.transform, "SpeedBtn", "Speed: Normal", new Vector2(-72f, -264f), new Vector2(138f, 50f), 14, () =>
             {
                 if (PlayerRig != null)
                 {
@@ -386,13 +459,19 @@ namespace SWBF2VR.UI
                 }
             });
 
-            CreateButton(_menuRoot.transform, "ResetSpawnBtn", "Reset Spawn", new Vector2(172f, -250f), new Vector2(160f, 54f), 16, () =>
+            _perfBtn = CreateButton(_menuRoot.transform, "ShadowsBtn", "Shadows: ON", new Vector2(72f, -264f), new Vector2(138f, 50f), 14, () =>
+            {
+                Bootstrapper?.PerfOptimizer?.ToggleShadows();
+                RefreshMenuState();
+            });
+
+            CreateButton(_menuRoot.transform, "ResetSpawnBtn", "Reset Spawn", new Vector2(217f, -264f), new Vector2(138f, 50f), 14, () =>
             {
                 PlayerRig?.ResetToSpawn();
                 SetMenuOpen(false);
             });
 
-            CreateButton(_menuRoot.transform, "CloseBtn", "Close Menu", new Vector2(344f, -250f), new Vector2(160f, 54f), 16, () =>
+            CreateButton(_menuRoot.transform, "CloseBtn", "Close Menu", new Vector2(362f, -264f), new Vector2(138f, 50f), 14, () =>
             {
                 SetMenuOpen(false);
             });
