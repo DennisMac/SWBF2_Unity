@@ -1,0 +1,54 @@
+# ClassicFront VR (Unity 6 LTS + URP + OpenXR)
+
+A clean, VR-first Unity 6.3 LTS (`6000.3.11f1`) project that loads retail **Star Wars: Battlefront II (Classic, 2005)** `.lvl` maps at runtime using [`LibSWBF2`](https://github.com/Ben1138/LibSWBF2) and renders them with **URP** and **OpenXR** (Single Pass Instanced stereo).
+
+> **Bring Your Own Game (BYOG):** No original game assets, `.lvl` files, textures, models, or audio are included in this repository. Point `local_config.json` to your own legally owned PC installation of *Star Wars: Battlefront II (2005)*.
+
+---
+
+## Project Layout
+
+* `Native/LibSWBF2/` — Git submodule (`Ben1138/LibSWBF2`, GPL-3.0) for reading SWBF2 `.lvl` containers
+* `Scripts/BuildLibsWin.ps1` — Builds 64-bit `LibSWBF2.dll` (via Visual Studio 2022 CMake) and copies it into `UnityProject/Assets/Plugins/x86_64/`
+* `Scripts/libswbf2-msvc.patch` — Minimal MSVC / C++20 include fix applied automatically by `BuildLibsWin.ps1`
+* `UnityProject/` — Unity 6.3 LTS URP + OpenXR + XR Interaction Toolkit project
+  * `Assets/SWBF2Loader/` — Direct P/Invoke wrapper (`LibSWBF2Native.cs`) + URP Texture, Mesh, Terrain, and World importers
+  * `Assets/Shaders/SWBF2TerrainURP.shader` — Stereo-safe (Single Pass Instanced) URP terrain shader supporting up to 16 blended layers
+  * `Assets/VRCore/` — `VRPlayerRig` (OpenXR smooth locomotion + snap turn, plus WASD + right-click mouse-look desktop fallback) and `WorldBootstrapper`
+  * `Assets/Editor/ProjectSetupTool.cs` — Generates VR URP pipeline assets and `Assets/Scenes/MainVR.unity`
+* `local_config.json` *(gitignored)* — Local SWBF2 install path and default map `.lvl` (see `local_config.example.json`)
+
+---
+
+## Quick Start (Windows)
+
+1. **Build & copy `LibSWBF2.dll`:**
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\Scripts\BuildLibsWin.ps1
+   ```
+2. **Configure your SWBF2 (2005) install path:**
+   Copy `local_config.example.json` to `local_config.json` and set `gameInstallPath` (the folder containing `GameData\data\_lvl_pc\`).
+3. **Open `UnityProject` in Unity `6000.3.11f1` (Unity 6.3 LTS):**
+   * Enable OpenXR in **Edit → Project Settings → XR Plug-in Management → Windows → OpenXR** (set Render Mode to **Single Pass Instanced** and add your controller interaction profile, e.g., Oculus Touch / Valve Index).
+   * Open `Assets/Scenes/MainVR.unity` and press **Play**.
+4. **Controls:**
+   * **VR Headset:**
+     * **Left Thumbstick:** Move (click to sprint)
+     * **Right Thumbstick:** Snap turn (toggle Snap / Smooth in the VR Menu)
+     * **Left Menu / `Y` Button:** Open / close the World Space VR Map & Settings Menu (aim right hand + trigger to click)
+     * **Right Trigger:** Fire active SWBF2 blaster (with haptic recoil & diegetic ammo bar)
+     * **Left Grip (near barrel):** Two-handed rifle grip stabilization
+     * **Right `B` Button:** Cycle blasters (E-11, DC-15A, Pistol, Sniper, PLX-1 Rocket Launcher)
+     * **Right `A` Button:** Reload
+     * **Left Trigger (hold & release):** Pull & physically throw a Thermal Detonator
+   * **Desktop Preview (no headset):**
+     * `WASD` + `Left Shift` = move/sprint, hold **Right Mouse Button** = look
+     * **Left Mouse Button** = fire, `1`–`5` / scroll wheel = switch blasters, `R` = reload, `G` = throw Thermal Detonator
+     * `Tab` / `M` = open VR Menu, `[` / `]` = cycle maps, `Backspace` = reset to spawn
+
+---
+
+## Licensing Note
+
+* `Native/LibSWBF2` is licensed under **GNU GPL v3**. Review GPL-3.0 obligations if you distribute compiled builds.
+* Unofficial fan/research engine project — not affiliated with or endorsed by Lucasfilm Ltd. or Disney.

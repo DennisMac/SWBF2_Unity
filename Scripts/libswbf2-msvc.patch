@@ -1,0 +1,48 @@
+diff --git a/include/LibSWBF2/Hashing.h b/include/LibSWBF2/Hashing.h
+index a4ce529..27bca6f 100755
+--- a/include/LibSWBF2/Hashing.h
++++ b/include/LibSWBF2/Hashing.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ #include <LibSWBF2/Types/LibString.h>
+ #include <unordered_map>
++#include <string>
+ #include <string_view>
+ 
+ namespace LibSWBF2
+diff --git a/include/LibSWBF2/pch.h b/include/LibSWBF2/pch.h
+index 0df3712..3015880 100644
+--- a/include/LibSWBF2/pch.h
++++ b/include/LibSWBF2/pch.h
+@@ -3,7 +3,7 @@
+ #ifdef WIN32
+ #include <LibSWBF2/targetver.h>
+ #define WIN32_LEAN_AND_MEAN             // Don't include rarely used windows stuff
+-#include <LibSWBF2/windows.h>
++#include <windows.h>
+ #endif
+ 
+ // TODO: Place additional headers to precompile here
+diff --git a/include/LibSWBF2/targetver.h b/include/LibSWBF2/targetver.h
+index fb1c07b..b65f7f6 100755
+--- a/include/LibSWBF2/targetver.h
++++ b/include/LibSWBF2/targetver.h
+@@ -1,5 +1,5 @@
+ #pragma once
+ 
+ #ifdef _WIN32
+-#include <LibSWBF2/SDKDDKVer.h>
++#include <SDKDDKVer.h>
+ #endif
+diff --git a/src/InternalHelpers.cpp b/src/InternalHelpers.cpp
+index 1395f76..2b81163 100755
+--- a/src/InternalHelpers.cpp
++++ b/src/InternalHelpers.cpp
+@@ -1,6 +1,7 @@
+ #include "InternalHelpers.h"
+ #include <LibSWBF2/pch.h>
+ #include <LibSWBF2/Logging/Logger.h>
++#include <algorithm>
+ 
+ namespace LibSWBF2
+ {

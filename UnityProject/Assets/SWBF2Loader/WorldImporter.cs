@@ -1,0 +1,396 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using UnityEngine;
+using SWBF2VR.Loader.Native;
+
+namespace SWBF2VR.Loader
+{
+    public sealed class LoadedWorldResult : IDisposable
+    {
+        public string WorldName;
+        public GameObject RootObject;
+        public Vector3 SuggestedSpawnPoint;
+        public Quaternion SuggestedSpawnRotation;
+        public int InstanceCount;
+        public int CollisionPrimitiveCount;
+        public int SkyMeshCount;
+
+        private readonly LvlSession _session;
+        private readonly TextureImporter _textures;
+        private readonly MeshImporter _meshes;
+        private readonly TerrainImporter _terrain;
+        private readonly SkyAndLightImporter _sky;
+
+        public LoadedWorldResult(LvlSession session, TextureImporter textures, MeshImporter meshes, TerrainImporter terrain, SkyAndLightImporter sky)
+        {
+            _session = session;
+            _textures = textures;
+            _meshes = meshes;
+            _terrain = terrain;
+            _sky = sky;
+        }
+
+        public void Dispose()
+        {
+            if (RootObject != null)
+            {
+                if (Application.isPlaying) UnityEngine.Object.Destroy(RootObject);
+                else UnityEngine.Object.DestroyImmediate(RootObject);
+                RootObject = null;
+            }
+            _sky?.Dispose();
+            _terrain?.Dispose();
+            _meshes?.Dispose();
+            _textures?.Dispose();
+            _session?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// High-level loader that opens SWBF2 base + map .lvl files and constructs a navigable URP Unity scene root.
+    /// </summary>
+    public static class WorldImporter
+    {
+        public static LoadedWorldResult LoadMap(string lvlPcRoot, string mapLvlRelativePath, bool loadCollisionMeshes = true)
+        {
+            var session = new LvlSession(lvlPcRoot);
+            var textures = new TextureImporter(session);
+            var meshes = new MeshImporter(session, textures);
+            var terrain = new TerrainImporter(textures);
+            var sky = new SkyAndLightImporter(meshes);
+
+            // Base shared assets + target map
+            session.QueueLvlRelative("core.lvl");
+            session.QueueLvlRelative("common.lvl");
+            ushort mapHandle = session.QueueLvlRelative(mapLvlRelativePath);
+
+            session.LoadQueuedBlocking();
+
+            IntPtr mapLevelPtr = session.GetLevel(mapHandle);
+            if (mapLevelPtr == IntPtr.Zero)
+            {
+                sky.Dispose();
+                terrain.Dispose();
+                meshes.Dispose();
+                textures.Dispose();
+                session.Dispose();
+                throw new InvalidOperationException($"Failed to load SWBF2 map LVL: {mapLvlRelativePath}");
+            }
+
+            List<IntPtr> worlds = session.GetWorlds(mapLevelPtr);
+            if (worlds.Count == 0)
+            {
+                Debug.LogWarning($"[SWBF2VR] No World chunks found inside {mapLvlRelativePath}.");
+            }
+
+            var root = new GameObject($"SWBF2_World_{mapLvlRelativePath}");
+            var result = new LoadedWorldResult(session, textures, meshes, terrain, sky)
+            {
+                WorldName = mapLvlRelativePath,
+                RootObject = root,
+                SuggestedSpawnPoint = new Vector3(0f, 5f, 0f),
+                SuggestedSpawnRotation = Quaternion.identity
+            };
+
+            try
+            {
+            var primarySpawnCandidates = new List<(Vector3 pos, Quaternion rot)>();
+            var secondarySpawnCandidates = new List<(Vector3 pos, Quaternion rot)>();
+            var terrainBounds = new Bounds(Vector3.zero, Vector3.zero);
+            bool hasTerrainBounds = false;
+
+            foreach (IntPtr worldPtr in worlds)
+            {
+                if (LibSWBF2Native.World_FetchAllFields(worldPtr, out IntPtr wNamePtr, out IntPtr skyNamePtr, out IntPtr terrPtr) == 0)
+                {
+                    continue;
+                }
+
+                string wName = SwbfConvert.PtrToAnsiString(wNamePtr);
+                string skyName = SwbfConvert.PtrToAnsiString(skyNamePtr);
+
+                // Skip SWBF2's baked planar water-reflection worlds (e.g., kamino1_reflections)
+                if (!string.IsNullOrEmpty(wName) && wName.EndsWith("_reflections", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                var layerRoot = new GameObject(string.IsNullOrEmpty(wName) ? "WorldLayer" : wName);
+                layerRoot.transform.SetParent(root.transform, false);
+
+                // 1. Terrain
+                if (terrPtr != IntPtr.Zero)
+                {
+                    GameObject terrGo = terrain.Import(terrPtr, layerRoot.transform);
+                    if (terrGo != null && terrGo.TryGetComponent<MeshRenderer>(out var mr))
+                    {
+                        terrainBounds = mr.bounds;
+                        hasTerrainBounds = true;
+                    }
+                }
+
+                // 2. World Instances (buildings, props, command posts, foliage, etc.)
+                if (LibSWBF2Native.World_GetChildrenList(worldPtr, WorldChildList.Instances, out IntPtr instListPtr, out int instCount, out int instStride)
+                    && instListPtr != IntPtr.Zero && instCount > 0)
+                {
+                    var propsParent = new GameObject("Instances");
+                    propsParent.transform.SetParent(layerRoot.transform, false);
+
+                    for (int i = 0; i < instCount; i++)
+                    {
+                        IntPtr instPtr = IntPtr.Add(instListPtr, i * instStride);
+                        if (LibSWBF2Native.Instance_FetchSimpleFields(
+                                instPtr,
+                                out IntPtr iNamePtr,
+                                out IntPtr rotPtr,
+                                out IntPtr posPtr,
+                                out IntPtr ecNamePtr,
+                                out IntPtr ecPtr) == 0)
+                        {
+                            continue;
+                        }
+
+                        string instName = SwbfConvert.PtrToAnsiString(iNamePtr);
+                        string ecName = SwbfConvert.PtrToAnsiString(ecNamePtr);
+                        Vector3 pos = posPtr != IntPtr.Zero
+                            ? SwbfConvert.ToUnityPos(Marshal.PtrToStructure<SwbfVec3>(posPtr))
+                            : Vector3.zero;
+                        Quaternion rot = rotPtr != IntPtr.Zero
+                            ? SwbfConvert.ToUnityRot(Marshal.PtrToStructure<SwbfVec4>(rotPtr))
+                            : Quaternion.identity;
+
+                        // Collect Command Posts & spawn markers as priority spawn candidates
+                        if (ecName.IndexOf("controlzone", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            ecName.IndexOf("commandpost", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            instName.IndexOf("cp", StringComparison.OrdinalIgnoreCase) == 0)
+                        {
+                            primarySpawnCandidates.Add((pos, rot));
+                        }
+                        else if (ecName.IndexOf("healthrecharge", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                 ecName.IndexOf("weaponrecharge", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                 ecName.IndexOf("ammo", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            secondarySpawnCandidates.Add((pos, rot));
+                        }
+
+                        string geomName = ResolveProperty(instPtr, ecPtr, "GeometryName");
+                        if (string.IsNullOrEmpty(geomName))
+                        {
+                            continue;
+                        }
+
+                        ImportedModel model = meshes.GetOrLoad(geomName, loadCollisionMeshes);
+                        if (model == null)
+                        {
+                            continue;
+                        }
+
+                        var go = new GameObject(string.IsNullOrEmpty(instName) ? ecName : instName);
+                        go.transform.SetParent(propsParent.transform, false);
+                        go.transform.SetPositionAndRotation(pos, rot);
+                        go.isStatic = true;
+
+                        var mf = go.AddComponent<MeshFilter>();
+                        mf.sharedMesh = model.RenderMesh;
+
+                        var mr = go.AddComponent<MeshRenderer>();
+                        mr.sharedMaterials = model.Materials;
+
+                        if (loadCollisionMeshes)
+                        {
+                            if (model.SoldierCollisionMesh != null && model.SoldierCollisionMesh.vertexCount >= 3)
+                            {
+                                var mc = go.AddComponent<MeshCollider>();
+                                mc.sharedMesh = model.SoldierCollisionMesh;
+                            }
+
+                            if (model.SoldierPrimitives != null && model.SoldierPrimitives.Length > 0)
+                            {
+                                for (int p = 0; p < model.SoldierPrimitives.Length; p++)
+                                {
+                                    ImportedCollisionPrimitive prim = model.SoldierPrimitives[p];
+                                    var primGo = new GameObject(string.IsNullOrEmpty(prim.Name) ? $"CollPrim_{p}" : prim.Name);
+                                    primGo.transform.SetParent(go.transform, false);
+                                    primGo.transform.localPosition = prim.LocalPosition;
+                                    primGo.transform.localRotation = prim.LocalRotation;
+                                    primGo.isStatic = true;
+
+                                    switch (prim.Type)
+                                    {
+                                        case ECollisionPrimitiveType.Cube:
+                                        {
+                                            var box = primGo.AddComponent<BoxCollider>();
+                                            // SWBF2 Cube primitives store half-extents.
+                                            box.size = new Vector3(
+                                                Mathf.Max(0.05f, prim.Field1 * 2f),
+                                                Mathf.Max(0.05f, prim.Field2 * 2f),
+                                                Mathf.Max(0.05f, prim.Field3 * 2f));
+                                            result.CollisionPrimitiveCount++;
+                                            break;
+                                        }
+                                        case ECollisionPrimitiveType.Sphere:
+                                        {
+                                            var sph = primGo.AddComponent<SphereCollider>();
+                                            sph.radius = Mathf.Max(0.05f, prim.Field1);
+                                            result.CollisionPrimitiveCount++;
+                                            break;
+                                        }
+                                        case ECollisionPrimitiveType.Cylinder:
+                                        {
+                                            var cap = primGo.AddComponent<CapsuleCollider>();
+                                            cap.direction = 1; // Y-axis
+                                            cap.radius = Mathf.Max(0.05f, prim.Field1);
+                                            cap.height = Mathf.Max(cap.radius * 2f, prim.Field2 * 2f);
+                                            result.CollisionPrimitiveCount++;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        result.InstanceCount++;
+                    }
+                }
+
+                // 2b. Collect spawn regions as backup spawn candidates (reliable on indoor/CTF/space maps)
+                if (LibSWBF2Native.World_GetChildrenList(worldPtr, WorldChildList.Regions, out IntPtr regListPtr, out int regCount, out int regStride)
+                    && regListPtr != IntPtr.Zero && regCount > 0)
+                {
+                    for (int r = 0; r < regCount; r++)
+                    {
+                        IntPtr regPtr = IntPtr.Add(regListPtr, r * regStride);
+                        if (LibSWBF2Native.Region_FetchAllFields(regPtr, out _, out IntPtr rPosPtr, out IntPtr rRotPtr, out IntPtr rNamePtr, out IntPtr rTypePtr) == 0)
+                        {
+                            continue;
+                        }
+
+                        string rName = SwbfConvert.PtrToAnsiString(rNamePtr);
+                        string rType = SwbfConvert.PtrToAnsiString(rTypePtr);
+                        if (rName.IndexOf("spawn", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            rType.IndexOf("spawn", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            rName.IndexOf("cp", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            Vector3 rPos = rPosPtr != IntPtr.Zero
+                                ? SwbfConvert.ToUnityPos(Marshal.PtrToStructure<SwbfVec3>(rPosPtr))
+                                : Vector3.zero;
+                            Quaternion rRot = rRotPtr != IntPtr.Zero
+                                ? SwbfConvert.ToUnityRot(Marshal.PtrToStructure<SwbfVec4>(rRotPtr))
+                                : Quaternion.identity;
+                            secondarySpawnCandidates.Add((rPos, rRot));
+                        }
+                    }
+                }
+
+                // 3. Import Skydome & Map Lighting once per map
+                if (!string.IsNullOrEmpty(skyName) && result.SkyMeshCount == 0)
+                {
+                    sky.ImportSkyAndLighting(mapLevelPtr, skyName, root.transform);
+                    result.SkyMeshCount = sky.SkyMeshCount;
+                }
+            }
+
+            // Resolve a verified grounded spawn point (raycasting from just 1.8m above the candidate
+            // so indoor maps like Death Star, Tantive IV, Hoth, and Coruscant never snap onto roofs!).
+            Physics.SyncTransforms();
+            if (!TryPickGroundedSpawn(primarySpawnCandidates, out Vector3 resolvedPos, out Quaternion resolvedRot) &&
+                !TryPickGroundedSpawn(secondarySpawnCandidates, out resolvedPos, out resolvedRot))
+            {
+                Vector3 fallbackOrigin = hasTerrainBounds
+                    ? new Vector3(terrainBounds.center.x, terrainBounds.max.y + 5f, terrainBounds.center.z)
+                    : new Vector3(0f, 25f, 0f);
+
+                if (Physics.Raycast(fallbackOrigin, Vector3.down, out RaycastHit fbHit, 300f, ~0, QueryTriggerInteraction.Ignore))
+                {
+                    resolvedPos = fbHit.point + Vector3.up * 0.25f;
+                }
+                else
+                {
+                    resolvedPos = fallbackOrigin;
+                }
+                resolvedRot = Quaternion.identity;
+            }
+
+            result.SuggestedSpawnPoint = resolvedPos;
+            result.SuggestedSpawnRotation = resolvedRot;
+
+            Debug.Log($"[SWBF2VR] Loaded '{mapLvlRelativePath}' with {result.InstanceCount} mesh instances and {result.CollisionPrimitiveCount} collision primitives. Spawn={result.SuggestedSpawnPoint}");
+            return result;
+            }
+            catch
+            {
+                result.Dispose();
+                throw;
+            }
+        }
+
+        private static bool TryPickGroundedSpawn(List<(Vector3 pos, Quaternion rot)> candidates, out Vector3 spawnPos, out Quaternion spawnRot)
+        {
+            spawnPos = Vector3.zero;
+            spawnRot = Quaternion.identity;
+
+            // Offsets around a Command Post so we stand cleanly beside any center CP pylon on solid floor
+            Vector3[] lateralOffsets =
+            {
+                new Vector3(2.2f, 0f, 0f),
+                new Vector3(-2.2f, 0f, 0f),
+                new Vector3(0f, 0f, 2.2f),
+                new Vector3(0f, 0f, -2.2f),
+                Vector3.zero
+            };
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                Vector3 basePos = candidates[i].pos;
+                Quaternion rot = candidates[i].rot;
+
+                for (int o = 0; o < lateralOffsets.Length; o++)
+                {
+                    Vector3 probeStart = basePos + lateralOffsets[o] + Vector3.up * 1.8f;
+                    // Short downward ray (12m) from just above eye height stays below indoor ceilings!
+                    if (Physics.Raycast(probeStart, Vector3.down, out RaycastHit hit, 12f, ~0, QueryTriggerInteraction.Ignore))
+                    {
+                        // Require a reasonably walkable floor normal (not a steep wall)
+                        if (hit.normal.y < 0.55f) continue;
+
+                        Vector3 candidateGround = hit.point + Vector3.up * 0.2f;
+                        // Ensure player capsule space isn't blocked by a solid collider at chest height
+                        if (!Physics.CheckSphere(candidateGround + Vector3.up * 1.0f, 0.25f, ~0, QueryTriggerInteraction.Ignore))
+                        {
+                            spawnPos = candidateGround;
+                            spawnRot = rot;
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static string ResolveProperty(IntPtr instPtr, IntPtr ecPtr, string propName)
+        {
+            if (instPtr != IntPtr.Zero && LibSWBF2Native.Instance_GetPropertyFromName(instPtr, propName, out IntPtr valPtr) != 0)
+            {
+                string val = SwbfConvert.PtrToAnsiString(valPtr);
+                if (!string.IsNullOrEmpty(val)) return val;
+            }
+
+            IntPtr curEc = ecPtr;
+            int depth = 0;
+            while (curEc != IntPtr.Zero && depth++ < 8)
+            {
+                if (LibSWBF2Native.EntityClass_GetPropertyFromName(curEc, propName, out IntPtr ecValPtr) != 0)
+                {
+                    string val = SwbfConvert.PtrToAnsiString(ecValPtr);
+                    if (!string.IsNullOrEmpty(val)) return val;
+                }
+
+                LibSWBF2Native.EntityClass_FetchAllFields(curEc, out _, out _, out IntPtr baseEc, out _);
+                curEc = baseEc;
+            }
+
+            return string.Empty;
+        }
+    }
+}
