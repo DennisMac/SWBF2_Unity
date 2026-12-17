@@ -139,6 +139,13 @@ namespace SWBF2VR.Loader.Native
         public float W;
     }
 
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    public struct SwbfVertexWeight
+    {
+        public float WeightValue;
+        public byte BoneIndex;
+    }
+
     /// <summary>
     /// Coordinate and marshaling helpers converting SWBF2 (right-handed) data into Unity (left-handed).
     /// Negating X converts right-handed coordinates to left-handed; triangle winding is flipped in MeshImporter/TerrainImporter.

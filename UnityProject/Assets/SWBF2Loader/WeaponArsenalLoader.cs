@@ -37,9 +37,13 @@ namespace SWBF2VR.Loader
     {
         public List<WeaponDefinition> Weapons { get; } = new List<WeaponDefinition>();
         public ImportedModel GrenadeModel { get; private set; }
+        public ImportedModel FriendlySoldierModel { get; private set; }
+        public ImportedModel EnemySoldierModel { get; private set; }
         public AudioClip ExplosionSound { get; private set; }
         public AudioClip ReloadSound { get; private set; }
         public AudioClip SwitchSound { get; private set; }
+        public AudioClip HitMarkerSound { get; private set; }
+        public AudioClip CaptureSound { get; private set; }
 
         private LvlSession _session;
         private TextureImporter _textures;
@@ -83,6 +87,8 @@ namespace SWBF2VR.Loader
             ExplosionSound = _sounds.CreateProceduralExplosionClip("SFX_Explosion", 0.85f);
             ReloadSound = _sounds.CreateProceduralBlasterClip("SFX_Reload", 420f, 920f, 0.18f, 0.10f);
             SwitchSound = _sounds.CreateProceduralBlasterClip("SFX_Switch", 620f, 880f, 0.08f, 0.05f);
+            HitMarkerSound = _sounds.CreateProceduralBlasterClip("SFX_HitMarker", 1400f, 950f, 0.06f, 0.12f);
+            CaptureSound = _sounds.CreateProceduralBlasterClip("SFX_Capture", 520f, 1040f, 0.45f, 0.04f);
 
             TryAddWeapon("E-11 Blaster Rifle", "imp_weap_inf_rifle", new[] { "imp_weap_inf_rifle", "imp_1st_weap_inf_rifle" },
                 new Color(1.0f, 0.14f, 0.10f), boltSpeed: 115f, boltLen: 2.2f, boltRad: 0.028f,
@@ -116,7 +122,18 @@ namespace SWBF2VR.Loader
                 "imp_weap_inf_thermaldetonator"
             });
 
-            Debug.Log($"[SWBF2VR] WeaponArsenalLoader ready: {Weapons.Count} weapons loaded (GrenadeModel={(GrenadeModel != null ? GrenadeModel.Name : "Procedural")}).");
+            FriendlySoldierModel = TryLoadFirstModel(new[]
+            {
+                "rep_inf_ep3trooper",
+                "rep_inf_ep3sniper"
+            });
+            EnemySoldierModel = TryLoadFirstModel(new[]
+            {
+                "imp_inf_shocktrooper",
+                "imp_inf_scout"
+            });
+
+            Debug.Log($"[SWBF2VR] WeaponArsenalLoader ready: {Weapons.Count} weapons, FriendlySoldier={(FriendlySoldierModel != null ? FriendlySoldierModel.Name : "Fallback")}, EnemySoldier={(EnemySoldierModel != null ? EnemySoldierModel.Name : "Fallback")}.");
         }
 
         private void TryAddWeapon(
@@ -254,6 +271,8 @@ namespace SWBF2VR.Loader
         {
             Weapons.Clear();
             GrenadeModel = null;
+            FriendlySoldierModel = null;
+            EnemySoldierModel = null;
             _sounds?.Dispose();
             _sounds = null;
             _meshes?.Dispose();

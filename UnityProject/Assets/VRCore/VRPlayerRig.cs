@@ -25,6 +25,7 @@ namespace SWBF2VR.Core
         public float SnapTurnAngle = 30f;
         public float SmoothTurnSpeed = 95f;
         public float Gravity = -18f;
+        public float JumpHeight = 1.4f;
         public float DesktopEyeHeight = 1.68f;
         public float MouseSensitivity = 0.2f;
 
@@ -33,13 +34,20 @@ namespace SWBF2VR.Core
         public float MinPlayerHeight = 0.95f;
         public float MaxPlayerHeight = 2.10f;
 
-        [Header("VR Hand Alignment")]
+        [Header("VR Hand & Height Alignment")]
         [Tooltip("Pitches OpenXR grip pose down so blasters and laser pointers aim naturally forward.")]
         public float HandPitchOffset = 90f;
+        [Tooltip("Automatically lifts seated HMD eye height up to TargetStandingEyeHeight.")]
+        public bool SeatedMode = true;
+        public float TargetStandingEyeHeight = 1.65f;
+        public float SeatedHeightOffset = 0.50f;
 
         private CharacterController _cc;
         private float _verticalVelocity;
         private bool _snapTurnReady = true;
+        private bool _prevJumpPressed;
+        private float _coyoteTimer;
+        private bool _seatedCalibrated;
         private float _desktopPitch;
         private float _desktopYaw;
         private Vector3 _lastSpawnPosition;
@@ -84,13 +92,48 @@ namespace SWBF2VR.Core
             if (IsXrActive() && CameraOffset != null && PlayerCamera != null)
             {
                 Vector3 headLocal = PlayerCamera.transform.localPosition;
-                CameraOffset.localPosition = new Vector3(-headLocal.x, 0f, -headLocal.z);
+                if (SeatedMode && headLocal.y > 0.25f)
+                {
+                    SeatedHeightOffset = Mathf.Clamp(TargetStandingEyeHeight - headLocal.y, 0f, 0.95f);
+                    _seatedCalibrated = true;
+                }
+                CameraOffset.localPosition = new Vector3(-headLocal.x, GetActiveHeightOffset(), -headLocal.z);
             }
 
             _desktopYaw = flatEuler.y;
             _desktopPitch = 0f;
             _verticalVelocity = 0f;
             if (_cc != null) _cc.enabled = true;
+        }
+
+        public void SetSeatedMode(bool seated)
+        {
+            SeatedMode = seated;
+            _seatedCalibrated = false;
+            ApplyHeightOffset();
+        }
+
+        public void CalibrateSeatedHeight()
+        {
+            if (PlayerCamera != null && PlayerCamera.transform.localPosition.y > 0.25f)
+            {
+                SeatedHeightOffset = Mathf.Clamp(TargetStandingEyeHeight - PlayerCamera.transform.localPosition.y, 0f, 0.95f);
+                _seatedCalibrated = true;
+            }
+            ApplyHeightOffset();
+        }
+
+        private float GetActiveHeightOffset()
+        {
+            return SeatedMode ? SeatedHeightOffset : 0f;
+        }
+
+        private void ApplyHeightOffset()
+        {
+            if (CameraOffset == null || !IsXrActive()) return;
+            Vector3 lp = CameraOffset.localPosition;
+            lp.y = GetActiveHeightOffset();
+            CameraOffset.localPosition = lp;
         }
 
         public void ResetToSpawn()
@@ -110,18 +153,22 @@ namespace SWBF2VR.Core
             bool xrActive = IsXrActive();
             Vector2 moveInput = Vector2.zero;
             bool sprinting = false;
+            bool jumpPressedNow = false;
 
             if (xrActive)
             {
                 SyncRoomscaleCollider();
                 UpdateXrHands();
-                ReadXrLocomotion(out moveInput, out float turnX, out sprinting);
+                ReadXrLocomotion(out moveInput, out float turnX, out sprinting, out jumpPressedNow);
                 HandleSnapTurn(turnX);
             }
             else
             {
-                ReadDesktopFallback(out moveInput, out sprinting);
+                ReadDesktopFallback(out moveInput, out sprinting, out jumpPressedNow);
             }
+
+            bool jumpTriggered = jumpPressedNow && !_prevJumpPressed;
+            _prevJumpPressed = jumpPressedNow;
 
             Transform head = PlayerCamera != null ? PlayerCamera.transform : transform;
             Vector3 forward = Vector3.ProjectOnPlane(head.forward, Vector3.up).normalized;
@@ -130,11 +177,22 @@ namespace SWBF2VR.Core
             float speed = MoveSpeed * (sprinting ? SprintMultiplier : 1f);
             Vector3 horizontalMove = (forward * moveInput.y + right * moveInput.x) * speed;
 
-            if (_cc.isGrounded && _verticalVelocity < 0f)
+            if (_cc.isGrounded)
             {
-                _verticalVelocity = -2f;
+                _coyoteTimer = 0.12f;
+                if (_verticalVelocity < 0f) _verticalVelocity = -2f;
             }
             else
+            {
+                _coyoteTimer = Mathf.Max(0f, _coyoteTimer - Time.deltaTime);
+            }
+
+            if (jumpTriggered && _coyoteTimer > 0f)
+            {
+                _verticalVelocity = Mathf.Sqrt(2f * Mathf.Abs(Gravity) * Mathf.Max(0.2f, JumpHeight));
+                _coyoteTimer = 0f;
+            }
+            else if (!_cc.isGrounded)
             {
                 _verticalVelocity += Gravity * Time.deltaTime;
             }
@@ -157,6 +215,22 @@ namespace SWBF2VR.Core
         private void SyncRoomscaleCollider()
         {
             if (PlayerCamera == null || CameraOffset == null) return;
+
+            // Auto-calibrate seated height once the HMD reports a valid tracking Y position
+            if (SeatedMode && !_seatedCalibrated && PlayerCamera.transform.localPosition.y > 0.25f)
+            {
+                SeatedHeightOffset = Mathf.Clamp(TargetStandingEyeHeight - PlayerCamera.transform.localPosition.y, 0f, 0.95f);
+                _seatedCalibrated = true;
+            }
+
+            // Maintain Seated vs Standing CameraOffset Y height (moves HMD + Hands together)
+            Vector3 camOffsetLocal = CameraOffset.localPosition;
+            float targetY = GetActiveHeightOffset();
+            if (Mathf.Abs(camOffsetLocal.y - targetY) > 0.001f)
+            {
+                camOffsetLocal.y = targetY;
+                CameraOffset.localPosition = camOffsetLocal;
+            }
 
             // Match capsule height to actual standing/crouching head height
             float headHeight = Mathf.Clamp(PlayerCamera.transform.position.y - transform.position.y + 0.12f, MinPlayerHeight, MaxPlayerHeight);
@@ -229,30 +303,37 @@ namespace SWBF2VR.Core
             }
         }
 
-        private static void ReadXrLocomotion(out Vector2 move, out float turnX, out bool sprinting)
+        private static void ReadXrLocomotion(out Vector2 move, out float turnX, out bool sprinting, out bool jump)
         {
             move = Vector2.zero;
             turnX = 0f;
             sprinting = false;
+            jump = false;
 
             var left = InputDevices.GetDeviceAtXRNode(XRNode.LeftHand);
             if (left.isValid)
             {
                 left.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primary2DAxis, out move);
                 left.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primary2DAxisClick, out sprinting);
+                if (left.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primaryButton, out bool xBtn) && xBtn)
+                    jump = true;
             }
 
             var right = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
-            if (right.isValid && right.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primary2DAxis, out Vector2 rightStick))
+            if (right.isValid)
             {
-                turnX = rightStick.x;
+                if (right.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primary2DAxis, out Vector2 rightStick))
+                    turnX = rightStick.x;
+                if (right.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primary2DAxisClick, out bool rStickClick) && rStickClick)
+                    jump = true;
             }
         }
 
-        private void ReadDesktopFallback(out Vector2 move, out bool sprinting)
+        private void ReadDesktopFallback(out Vector2 move, out bool sprinting, out bool jump)
         {
             move = Vector2.zero;
             sprinting = false;
+            jump = false;
 
             Keyboard kb = Keyboard.current;
             if (kb != null)
@@ -262,6 +343,7 @@ namespace SWBF2VR.Core
                 if (kb.dKey.isPressed) move.x += 1f;
                 if (kb.aKey.isPressed) move.x -= 1f;
                 sprinting = kb.leftShiftKey.isPressed;
+                jump = kb.spaceKey.isPressed;
                 if (move.sqrMagnitude > 1f) move.Normalize();
             }
 

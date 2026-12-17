@@ -20,6 +20,7 @@ namespace SWBF2VR.Core
 
         public string ActiveWeaponName => _activeWeapon != null ? _activeWeapon.DisplayName : "None";
         public int CurrentAmmo => _currentAmmo;
+        public WeaponArsenalLoader Arsenal => _arsenal;
 
         private WeaponArsenalLoader _arsenal;
         private int _weaponIndex;
@@ -365,7 +366,8 @@ namespace SWBF2VR.Core
                 aimDir = (jitter * aimDir).normalized;
             }
 
-            BoltPool.FireBolt(muzzlePos, aimDir, _activeWeapon);
+            float weaponDamage = _activeWeapon.IsExplosive ? 160f : (_activeWeapon.BoltSpeed > 180f ? 100f : 36f);
+            BoltPool.FireBolt(muzzlePos, aimDir, _activeWeapon, ownerTeam: 1, damage: weaponDamage, fromPlayer: true);
 
             // Muzzle flash light & kick
             if (_muzzleLight != null)

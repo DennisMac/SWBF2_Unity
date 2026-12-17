@@ -65,6 +65,7 @@ namespace SWBF2VR.UI
         private Text _headerText;
         private Text _pageText;
         private MenuButtonEntry _turnBtn;
+        private MenuButtonEntry _heightBtn;
         private MenuButtonEntry _speedBtn;
         private readonly List<MenuButtonEntry> _mapButtons = new List<MenuButtonEntry>();
         private readonly List<MenuButtonEntry> _allButtons = new List<MenuButtonEntry>();
@@ -220,6 +221,8 @@ namespace SWBF2VR.UI
             {
                 if (_turnBtn != null)
                     _turnBtn.Label.text = PlayerRig.UseSmoothTurn ? "Turn: Smooth" : "Turn: Snap 30°";
+                if (_heightBtn != null)
+                    _heightBtn.Label.text = PlayerRig.SeatedMode ? "Height: Seated" : "Height: Standing";
                 if (_speedBtn != null)
                     _speedBtn.Label.text = PlayerRig.MoveSpeed > 8f ? "Speed: Fast" : "Speed: Normal";
             }
@@ -355,8 +358,8 @@ namespace SWBF2VR.UI
                 RefreshMenuState();
             });
 
-            // Bottom comfort & action bar
-            _turnBtn = CreateButton(_menuRoot.transform, "TurnModeBtn", "Turn: Snap 30°", new Vector2(-325f, -250f), new Vector2(205f, 54f), 18, () =>
+            // Bottom comfort & action bar (5 buttons evenly spaced)
+            _turnBtn = CreateButton(_menuRoot.transform, "TurnModeBtn", "Turn: Snap 30°", new Vector2(-344f, -250f), new Vector2(160f, 54f), 16, () =>
             {
                 if (PlayerRig != null)
                 {
@@ -365,7 +368,16 @@ namespace SWBF2VR.UI
                 }
             });
 
-            _speedBtn = CreateButton(_menuRoot.transform, "SpeedBtn", "Speed: Normal", new Vector2(-108f, -250f), new Vector2(205f, 54f), 18, () =>
+            _heightBtn = CreateButton(_menuRoot.transform, "HeightModeBtn", "Height: Seated", new Vector2(-172f, -250f), new Vector2(160f, 54f), 16, () =>
+            {
+                if (PlayerRig != null)
+                {
+                    PlayerRig.SetSeatedMode(!PlayerRig.SeatedMode);
+                    RefreshMenuState();
+                }
+            });
+
+            _speedBtn = CreateButton(_menuRoot.transform, "SpeedBtn", "Speed: Normal", new Vector2(0f, -250f), new Vector2(160f, 54f), 16, () =>
             {
                 if (PlayerRig != null)
                 {
@@ -374,13 +386,13 @@ namespace SWBF2VR.UI
                 }
             });
 
-            CreateButton(_menuRoot.transform, "ResetSpawnBtn", "Reset Spawn", new Vector2(108f, -250f), new Vector2(205f, 54f), 18, () =>
+            CreateButton(_menuRoot.transform, "ResetSpawnBtn", "Reset Spawn", new Vector2(172f, -250f), new Vector2(160f, 54f), 16, () =>
             {
                 PlayerRig?.ResetToSpawn();
                 SetMenuOpen(false);
             });
 
-            CreateButton(_menuRoot.transform, "CloseBtn", "Close Menu", new Vector2(325f, -250f), new Vector2(205f, 54f), 18, () =>
+            CreateButton(_menuRoot.transform, "CloseBtn", "Close Menu", new Vector2(344f, -250f), new Vector2(160f, 54f), 16, () =>
             {
                 SetMenuOpen(false);
             });

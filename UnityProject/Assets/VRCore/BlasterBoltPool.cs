@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
+using SWBF2VR.Conquest;
 using SWBF2VR.Loader;
 
 namespace SWBF2VR.Core
@@ -19,6 +20,9 @@ namespace SWBF2VR.Core
             public Color Color;
             public float RemainingLife;
             public bool IsExplosive;
+            public int OwnerTeam;
+            public float Damage;
+            public bool FromPlayer;
         }
 
         private sealed class ActiveFlash
@@ -39,7 +43,11 @@ namespace SWBF2VR.Core
             public MeshRenderer BlinkRenderer;
             public Material BlinkMat;
             public float FuseRemaining;
+            public int OwnerTeam;
+            public bool FromPlayer;
         }
+
+        private ConquestManager _conquest;
 
         private readonly List<ActiveBolt> _bolts = new List<ActiveBolt>();
         private readonly List<ActiveFlash> _flashes = new List<ActiveFlash>();
@@ -78,7 +86,7 @@ namespace SWBF2VR.Core
             _explosionClip = clip;
         }
 
-        public void FireBolt(Vector3 origin, Vector3 direction, WeaponDefinition weapon)
+        public void FireBolt(Vector3 origin, Vector3 direction, WeaponDefinition weapon, int ownerTeam = 1, float damage = 35f, bool fromPlayer = true)
         {
             ActiveBolt bolt = GetInactiveBolt();
             bolt.Go.SetActive(true);
@@ -89,6 +97,9 @@ namespace SWBF2VR.Core
             bolt.Color = weapon.BoltColor;
             bolt.RemainingLife = weapon.IsExplosive ? 4.5f : 2.5f;
             bolt.IsExplosive = weapon.IsExplosive;
+            bolt.OwnerTeam = ownerTeam;
+            bolt.Damage = damage;
+            bolt.FromPlayer = fromPlayer;
 
             bolt.Mat.SetColor("_BaseColor", weapon.BoltColor * 2.2f);
             bolt.Mat.color = weapon.BoltColor * 2.2f;
@@ -115,7 +126,7 @@ namespace SWBF2VR.Core
             }
         }
 
-        public void SpawnThrownGrenade(Vector3 position, Vector3 velocity, ImportedModel grenadeModel, float fuseSeconds = 2.6f)
+        public void SpawnThrownGrenade(Vector3 position, Vector3 velocity, ImportedModel grenadeModel, float fuseSeconds = 2.6f, int ownerTeam = 1, bool fromPlayer = true)
         {
             var go = new GameObject("ThermalDetonator");
             go.transform.position = position;
@@ -167,7 +178,9 @@ namespace SWBF2VR.Core
                 Rb = rb,
                 BlinkRenderer = ledMr,
                 BlinkMat = ledMat,
-                FuseRemaining = fuseSeconds
+                FuseRemaining = fuseSeconds,
+                OwnerTeam = ownerTeam,
+                FromPlayer = fromPlayer
             });
         }
 
@@ -194,12 +207,35 @@ namespace SWBF2VR.Core
 
                 if (dist > 0.0001f && Physics.Raycast(pos, step / dist, out RaycastHit hit, dist, ~0, QueryTriggerInteraction.Ignore))
                 {
+                    // Skip self-team hits on soldiers/player so bots & players never shoot themselves on spawn
+                    SoldierBot hitBot = hit.collider.GetComponentInParent<SoldierBot>();
+                    if (hitBot != null && hitBot.Team == bolt.OwnerTeam)
+                    {
+                        bolt.Go.transform.position = pos + step;
+                        continue;
+                    }
+
+                    VRPlayerRig hitPlayer = hit.collider.GetComponentInParent<VRPlayerRig>();
+                    if (hitPlayer != null && bolt.OwnerTeam == 1)
+                    {
+                        bolt.Go.transform.position = pos + step;
+                        continue;
+                    }
+
                     if (bolt.IsExplosive)
                     {
-                        TriggerExplosion(hit.point + hit.normal * 0.15f);
+                        TriggerExplosion(hit.point + hit.normal * 0.15f, bolt.OwnerTeam, bolt.FromPlayer, 7.5f, 160f);
                     }
                     else
                     {
+                        if (hitBot != null)
+                        {
+                            hitBot.ApplyDamage(bolt.Damage, hit.point, bolt.Velocity.normalized, bolt.OwnerTeam, bolt.FromPlayer);
+                        }
+                        else if (hitPlayer != null && bolt.OwnerTeam == 2)
+                        {
+                            GetConquest()?.DamagePlayer(bolt.Damage);
+                        }
                         SpawnImpactFlash(hit.point + hit.normal * 0.04f, bolt.Color, 0.45f, 0.12f, withLight: true);
                     }
                     bolt.Go.SetActive(false);
@@ -245,7 +281,7 @@ namespace SWBF2VR.Core
                 if (g.FuseRemaining <= 0f)
                 {
                     Vector3 boomPos = g.Go.transform.position;
-                    TriggerExplosion(boomPos);
+                    TriggerExplosion(boomPos, g.OwnerTeam, g.FromPlayer, 8.0f, 175f);
                     if (g.BlinkMat != null) Destroy(g.BlinkMat);
                     Destroy(g.Go);
                     _grenades.RemoveAt(i);
@@ -253,10 +289,31 @@ namespace SWBF2VR.Core
             }
         }
 
-        private void TriggerExplosion(Vector3 pos)
+        private ConquestManager GetConquest()
+        {
+            if (_conquest == null) _conquest = FindFirstObjectByType<ConquestManager>();
+            return _conquest;
+        }
+
+        private void TriggerExplosion(Vector3 pos, int ownerTeam, bool fromPlayer, float radius, float maxDamage)
         {
             SpawnImpactFlash(pos, new Color(1.0f, 0.52f, 0.12f), 5.2f, 0.48f, withLight: true);
             SpawnImpactFlash(pos, new Color(1.0f, 0.92f, 0.65f), 2.8f, 0.25f, withLight: false);
+
+            // Radial splash damage to enemy bots
+            Collider[] hits = Physics.OverlapSphere(pos, radius, ~0, QueryTriggerInteraction.Ignore);
+            var damagedBots = new HashSet<SoldierBot>();
+            for (int i = 0; i < hits.Length; i++)
+            {
+                SoldierBot bot = hits[i].GetComponentInParent<SoldierBot>();
+                if (bot == null || !bot.IsAlive || bot.Team == ownerTeam || !damagedBots.Add(bot)) continue;
+
+                float d = Vector3.Distance(pos, bot.GetTargetAimPoint());
+                float falloff = Mathf.Clamp01(1f - (d / radius));
+                float dmg = maxDamage * Mathf.Lerp(0.25f, 1f, falloff);
+                Vector3 dir = (bot.transform.position - pos).normalized;
+                bot.ApplyDamage(dmg, bot.transform.position + Vector3.up * 0.9f, dir, ownerTeam, fromPlayer);
+            }
 
             if (_explosionClip != null)
             {

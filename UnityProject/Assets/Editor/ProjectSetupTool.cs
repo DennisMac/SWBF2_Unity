@@ -8,6 +8,7 @@ using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 using UnityEngine.SceneManagement;
 using Unity.XR.CoreUtils;
+using SWBF2VR.Conquest;
 using SWBF2VR.Core;
 using SWBF2VR.Loader;
 using SWBF2VR.UI;
@@ -222,6 +223,18 @@ namespace SWBF2VR.Editor
             blasterSys.PlayerRig = playerRig;
             blasterSys.MenuUI = menuUI;
             blasterSys.BoltPool = boltPool;
+
+            // Conquest Manager & Diegetic Wrist HUD
+            var conqGo = new GameObject("Conquest Manager");
+            var conquest = conqGo.AddComponent<ConquestManager>();
+            conquest.PlayerRig = playerRig;
+            conquest.BoltPool = boltPool;
+            conquest.BlasterSystem = blasterSys;
+
+            var hudGo = new GameObject("VR Wrist HUD");
+            var wristHud = hudGo.AddComponent<VRWristHUD>();
+            wristHud.PlayerRig = playerRig;
+            wristHud.Conquest = conquest;
 
             EditorSceneManager.SaveScene(scene, MainScenePath);
             EditorBuildSettings.scenes = new[]

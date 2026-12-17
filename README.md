@@ -34,6 +34,7 @@ A clean, VR-first Unity 6.3 LTS (`6000.3.11f1`) project that loads retail **Star
 4. **Controls:**
    * **VR Headset:**
      * **Left Thumbstick:** Move (click to sprint)
+     * **Left `X` / Right Stick Click:** Jump
      * **Right Thumbstick:** Snap turn (toggle Snap / Smooth in the VR Menu)
      * **Left Menu / `Y` Button:** Open / close the World Space VR Map & Settings Menu (aim right hand + trigger to click)
      * **Right Trigger:** Fire active SWBF2 blaster (with haptic recoil & diegetic ammo bar)

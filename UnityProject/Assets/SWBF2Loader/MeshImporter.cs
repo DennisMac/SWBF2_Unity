@@ -18,6 +18,15 @@ namespace SWBF2VR.Loader
         public float Field3;
     }
 
+    public struct ImportedBone
+    {
+        public string Name;
+        public int ParentIndex;
+        public Vector3 LocalPosition;
+        public Quaternion LocalRotation;
+        public Matrix4x4 BindPose;
+    }
+
     public sealed class ImportedModel
     {
         public string Name;
@@ -25,6 +34,8 @@ namespace SWBF2VR.Loader
         public Material[] Materials;
         public Mesh SoldierCollisionMesh;
         public ImportedCollisionPrimitive[] SoldierPrimitives;
+        public ImportedBone[] Bones;
+        public bool IsSkinned;
         public bool HasDedicatedSoldierCollision =>
             SoldierCollisionMesh != null || (SoldierPrimitives != null && SoldierPrimitives.Length > 0);
     }
@@ -87,17 +98,20 @@ namespace SWBF2VR.Loader
             if (string.IsNullOrEmpty(resolvedName)) resolvedName = modelName;
 
             // Build model-space bone matrices immediately (boneArr points to a static cache in LibSWBF2).
-            Dictionary<string, Matrix4x4> boneMatrices = BuildBoneMatrices(boneArr, boneCount, boneInc);
+            Dictionary<string, Matrix4x4> boneMatrices = BuildBoneMatrices(boneArr, boneCount, boneInc, out ImportedBone[] importedBones, out Matrix4x4[] boneMatricesByIndex);
 
             var allVerts = new List<Vector3>();
             var allNormals = new List<Vector3>();
             var allUVs = new List<Vector2>();
+            var allBoneWeights = new List<BoneWeight>();
+            bool hasAnySkinWeights = false;
             var submeshIndices = new List<int[]>();
             var materials = new List<Material>();
             var solidFallbackTris = new List<int>();
 
             int vec3Size = Marshal.SizeOf<SwbfVec3>();
             int vec2Size = Marshal.SizeOf<SwbfVec2>();
+            int vwSize = Marshal.SizeOf<SwbfVertexWeight>();
 
             for (int s = 0; s < segCount; s++)
             {
@@ -111,8 +125,8 @@ namespace SWBF2VR.Loader
                         out IntPtr pBuf,
                         out IntPtr nBuf,
                         out IntPtr uvBuf,
-                        out _,
-                        out _,
+                        out uint numVWs,
+                        out IntPtr vwBuf,
                         out ETopology topo,
                         out uint numInds,
                         out IntPtr iBuf,
@@ -133,15 +147,28 @@ namespace SWBF2VR.Loader
                     continue;
                 }
 
-                // Apply bone transform if this segment is not pre-transformed in model space.
-                bool useBoneMatrix = false;
-                Matrix4x4 boneMatrix = Matrix4x4.identity;
-                if (pretx == 0)
+                bool segHasWeights = numVWs > 0 && vwBuf != IntPtr.Zero && boneMatricesByIndex.Length > 0;
+                int weightsPerVert = segHasWeights ? Mathf.Max(1, (int)(numVWs / numVerts)) : 0;
+                if (segHasWeights) hasAnySkinWeights = true;
+
+                // Apply single-bone transform if segment is non-skinned and attached to a bone.
+                bool useSegBoneMatrix = false;
+                Matrix4x4 segBoneMatrix = Matrix4x4.identity;
+                int segBoneIdx = 0;
+                if (!segHasWeights && pretx == 0)
                 {
                     string segBone = SwbfConvert.PtrToAnsiString(boneNamePtr);
-                    if (!string.IsNullOrEmpty(segBone) && boneMatrices.TryGetValue(segBone, out boneMatrix))
+                    if (!string.IsNullOrEmpty(segBone) && boneMatrices.TryGetValue(segBone, out segBoneMatrix))
                     {
-                        useBoneMatrix = true;
+                        useSegBoneMatrix = true;
+                        for (int bi = 0; bi < importedBones.Length; bi++)
+                        {
+                            if (string.Equals(importedBones[bi].Name, segBone, StringComparison.OrdinalIgnoreCase))
+                            {
+                                segBoneIdx = bi;
+                                break;
+                            }
+                        }
                     }
                 }
 
@@ -149,20 +176,81 @@ namespace SWBF2VR.Loader
                 {
                     SwbfVec3 p = Marshal.PtrToStructure<SwbfVec3>(IntPtr.Add(pBuf, v * vec3Size));
                     Vector3 up = SwbfConvert.ToUnityPos(p);
-                    if (useBoneMatrix) up = boneMatrix.MultiplyPoint3x4(up);
-                    allVerts.Add(up);
 
+                    Vector3 un = Vector3.up;
                     if (nBuf != IntPtr.Zero)
                     {
                         SwbfVec3 n = Marshal.PtrToStructure<SwbfVec3>(IntPtr.Add(nBuf, v * vec3Size));
-                        Vector3 un = SwbfConvert.ToUnityNormal(n);
-                        if (useBoneMatrix) un = boneMatrix.MultiplyVector(un);
-                        allNormals.Add(un.sqrMagnitude > 1e-6f ? un.normalized : Vector3.up);
+                        un = SwbfConvert.ToUnityNormal(n);
                     }
-                    else
+
+                    BoneWeight bw = new BoneWeight { boneIndex0 = segBoneIdx, weight0 = 1f };
+
+                    if (segHasWeights)
                     {
-                        allNormals.Add(Vector3.up);
+                        int maxBone = boneMatricesByIndex.Length - 1;
+                        if (weightsPerVert >= 3 && (v * 3 + 2) < (int)numVWs)
+                        {
+                            SwbfVertexWeight w0 = Marshal.PtrToStructure<SwbfVertexWeight>(IntPtr.Add(vwBuf, (v * 3 + 0) * vwSize));
+                            SwbfVertexWeight w1 = Marshal.PtrToStructure<SwbfVertexWeight>(IntPtr.Add(vwBuf, (v * 3 + 1) * vwSize));
+                            SwbfVertexWeight w2 = Marshal.PtrToStructure<SwbfVertexWeight>(IntPtr.Add(vwBuf, (v * 3 + 2) * vwSize));
+
+                            int b0 = Mathf.Clamp(w0.BoneIndex, 0, maxBone);
+                            int b1 = Mathf.Clamp(w1.BoneIndex, 0, maxBone);
+                            int b2 = Mathf.Clamp(w2.BoneIndex, 0, maxBone);
+                            float f0 = Mathf.Max(0f, w0.WeightValue);
+                            float f1 = Mathf.Max(0f, w1.WeightValue);
+                            float f2 = Mathf.Max(0f, w2.WeightValue);
+                            float sum = f0 + f1 + f2;
+                            if (sum > 1e-5f)
+                            {
+                                f0 /= sum; f1 /= sum; f2 /= sum;
+                            }
+                            else
+                            {
+                                f0 = 1f; f1 = 0f; f2 = 0f;
+                            }
+
+                            bw = new BoneWeight
+                            {
+                                boneIndex0 = b0, weight0 = f0,
+                                boneIndex1 = b1, weight1 = f1,
+                                boneIndex2 = b2, weight2 = f2
+                            };
+
+                            if (pretx != 0)
+                            {
+                                up = boneMatricesByIndex[b0].MultiplyPoint3x4(up) * f0
+                                   + boneMatricesByIndex[b1].MultiplyPoint3x4(up) * f1
+                                   + boneMatricesByIndex[b2].MultiplyPoint3x4(up) * f2;
+                                un = boneMatricesByIndex[b0].MultiplyVector(un) * f0
+                                   + boneMatricesByIndex[b1].MultiplyVector(un) * f1
+                                   + boneMatricesByIndex[b2].MultiplyVector(un) * f2;
+                            }
+                        }
+                        else if (v < (int)numVWs)
+                        {
+                            SwbfVertexWeight w0 = Marshal.PtrToStructure<SwbfVertexWeight>(IntPtr.Add(vwBuf, v * vwSize));
+                            int b0 = Mathf.Clamp(w0.BoneIndex, 0, maxBone);
+                            bw = new BoneWeight { boneIndex0 = b0, weight0 = 1f };
+
+                            // Rigid-skinned SWBF2 segments store vertices in bone-local space; move into bind pose
+                            if (pretx != 0)
+                            {
+                                up = boneMatricesByIndex[b0].MultiplyPoint3x4(up);
+                                un = boneMatricesByIndex[b0].MultiplyVector(un);
+                            }
+                        }
                     }
+                    else if (useSegBoneMatrix)
+                    {
+                        up = segBoneMatrix.MultiplyPoint3x4(up);
+                        un = segBoneMatrix.MultiplyVector(un);
+                    }
+
+                    allVerts.Add(up);
+                    allNormals.Add(un.sqrMagnitude > 1e-6f ? un.normalized : Vector3.up);
+                    allBoneWeights.Add(bw);
 
                     if (uvBuf != IntPtr.Zero)
                     {
@@ -217,6 +305,16 @@ namespace SWBF2VR.Loader
             {
                 renderMesh.SetTriangles(submeshIndices[i], i, calculateBounds: false);
             }
+            if (hasAnySkinWeights && importedBones.Length > 0)
+            {
+                renderMesh.boneWeights = allBoneWeights.ToArray();
+                Matrix4x4[] bindposes = new Matrix4x4[importedBones.Length];
+                for (int i = 0; i < importedBones.Length; i++)
+                {
+                    bindposes[i] = importedBones[i].BindPose;
+                }
+                renderMesh.bindposes = bindposes;
+            }
             renderMesh.RecalculateBounds();
 
             Mesh soldierCollMesh = null;
@@ -248,20 +346,82 @@ namespace SWBF2VR.Loader
                 RenderMesh = renderMesh,
                 Materials = materials.ToArray(),
                 SoldierCollisionMesh = soldierCollMesh,
-                SoldierPrimitives = soldierPrims
+                SoldierPrimitives = soldierPrims,
+                Bones = importedBones,
+                IsSkinned = hasAnySkinWeights && importedBones.Length > 0
             };
 
             _cache[modelName] = imported;
             return imported;
         }
 
-        private static Dictionary<string, Matrix4x4> BuildBoneMatrices(IntPtr boneArr, int boneCount, int boneInc)
+        /// <summary>
+        /// Instantiates a skinned SWBF2 character model with its full Unity Transform bone hierarchy
+        /// so legs, torso, arms, and hp_weapons can be animated at runtime.
+        /// </summary>
+        public static Dictionary<string, Transform> InstantiateSkinned(ImportedModel model, Transform parent, out SkinnedMeshRenderer smr)
+        {
+            var boneMap = new Dictionary<string, Transform>(StringComparer.OrdinalIgnoreCase);
+            smr = null;
+            if (model == null || model.RenderMesh == null) return boneMap;
+
+            if (!model.IsSkinned || model.Bones == null || model.Bones.Length == 0)
+            {
+                var meshGo = new GameObject(model.Name);
+                meshGo.transform.SetParent(parent, false);
+                meshGo.AddComponent<MeshFilter>().sharedMesh = model.RenderMesh;
+                meshGo.AddComponent<MeshRenderer>().sharedMaterials = model.Materials;
+                return boneMap;
+            }
+
+            Transform[] boneTransforms = new Transform[model.Bones.Length];
+            for (int i = 0; i < model.Bones.Length; i++)
+            {
+                var bGo = new GameObject(string.IsNullOrEmpty(model.Bones[i].Name) ? $"Bone_{i}" : model.Bones[i].Name);
+                boneTransforms[i] = bGo.transform;
+                if (!string.IsNullOrEmpty(model.Bones[i].Name) && !boneMap.ContainsKey(model.Bones[i].Name))
+                {
+                    boneMap[model.Bones[i].Name] = bGo.transform;
+                }
+            }
+
+            for (int i = 0; i < model.Bones.Length; i++)
+            {
+                int pIdx = model.Bones[i].ParentIndex;
+                Transform boneParent = (pIdx >= 0 && pIdx < boneTransforms.Length && pIdx != i) ? boneTransforms[pIdx] : parent;
+                boneTransforms[i].SetParent(boneParent, false);
+                boneTransforms[i].localPosition = model.Bones[i].LocalPosition;
+                boneTransforms[i].localRotation = model.Bones[i].LocalRotation;
+            }
+
+            var smrGo = new GameObject(model.Name + "_Skinned");
+            smrGo.transform.SetParent(parent, false);
+            smr = smrGo.AddComponent<SkinnedMeshRenderer>();
+            smr.sharedMesh = model.RenderMesh;
+            smr.sharedMaterials = model.Materials;
+            smr.bones = boneTransforms;
+            smr.rootBone = boneTransforms[0];
+            smr.updateWhenOffscreen = true;
+
+            return boneMap;
+        }
+
+        private static Dictionary<string, Matrix4x4> BuildBoneMatrices(
+            IntPtr boneArr, int boneCount, int boneInc,
+            out ImportedBone[] importedBones, out Matrix4x4[] boneMatricesByIndex)
         {
             var result = new Dictionary<string, Matrix4x4>(StringComparer.OrdinalIgnoreCase);
-            if (boneArr == IntPtr.Zero || boneCount <= 0 || boneInc <= 0) return result;
+            if (boneArr == IntPtr.Zero || boneCount <= 0 || boneInc <= 0)
+            {
+                importedBones = Array.Empty<ImportedBone>();
+                boneMatricesByIndex = Array.Empty<Matrix4x4>();
+                return result;
+            }
 
             var names = new string[boneCount];
             var parents = new string[boneCount];
+            var localPositions = new Vector3[boneCount];
+            var localRotations = new Quaternion[boneCount];
             var localMatrices = new Matrix4x4[boneCount];
 
             for (int i = 0; i < boneCount; i++)
@@ -279,6 +439,8 @@ namespace SWBF2VR.Loader
                     ? SwbfConvert.ToUnityRot(Marshal.PtrToStructure<SwbfVec4>(rotPtr))
                     : Quaternion.identity;
 
+                localPositions[i] = pos;
+                localRotations[i] = rot;
                 localMatrices[i] = Matrix4x4.TRS(pos, rot, Vector3.one);
             }
 
@@ -291,14 +453,13 @@ namespace SWBF2VR.Loader
                 }
             }
 
+            Matrix4x4[] resolvedMatrices = new Matrix4x4[boneCount];
+            bool[] resolved = new bool[boneCount];
+
             Matrix4x4 Resolve(int idx, int depth)
             {
+                if (resolved[idx]) return resolvedMatrices[idx];
                 if (depth > 32) return localMatrices[idx];
-                string name = names[idx];
-                if (!string.IsNullOrEmpty(name) && result.TryGetValue(name, out Matrix4x4 cached))
-                {
-                    return cached;
-                }
 
                 Matrix4x4 m = localMatrices[idx];
                 string parentName = parents[idx];
@@ -307,18 +468,36 @@ namespace SWBF2VR.Loader
                     m = Resolve(pIdx, depth + 1) * m;
                 }
 
-                if (!string.IsNullOrEmpty(name))
+                resolvedMatrices[idx] = m;
+                resolved[idx] = true;
+                if (!string.IsNullOrEmpty(names[idx]))
                 {
-                    result[name] = m;
+                    result[names[idx]] = m;
                 }
                 return m;
             }
 
+            importedBones = new ImportedBone[boneCount];
             for (int i = 0; i < boneCount; i++)
             {
-                Resolve(i, 0);
+                Matrix4x4 modelMat = Resolve(i, 0);
+                int pIdx = -1;
+                if (!string.IsNullOrEmpty(parents[i]) && nameToIndex.TryGetValue(parents[i], out int foundP) && foundP != i)
+                {
+                    pIdx = foundP;
+                }
+
+                importedBones[i] = new ImportedBone
+                {
+                    Name = names[i],
+                    ParentIndex = pIdx,
+                    LocalPosition = localPositions[i],
+                    LocalRotation = localRotations[i],
+                    BindPose = modelMat.inverse
+                };
             }
 
+            boneMatricesByIndex = resolvedMatrices;
             return result;
         }
 

@@ -2,10 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using UnityEngine;
+using Unity.AI.Navigation;
 using SWBF2VR.Loader.Native;
 
 namespace SWBF2VR.Loader
 {
+    public struct CommandPostInfo
+    {
+        public string Name;
+        public Vector3 Position;
+        public Quaternion Rotation;
+        public int InitialTeam;
+    }
+
     public sealed class LoadedWorldResult : IDisposable
     {
         public string WorldName;
@@ -15,6 +24,8 @@ namespace SWBF2VR.Loader
         public int InstanceCount;
         public int CollisionPrimitiveCount;
         public int SkyMeshCount;
+        public List<CommandPostInfo> CommandPosts = new List<CommandPostInfo>();
+        public NavMeshSurface NavMesh;
 
         private readonly LvlSession _session;
         private readonly TextureImporter _textures;
@@ -165,6 +176,34 @@ namespace SWBF2VR.Loader
                             instName.IndexOf("cp", StringComparison.OrdinalIgnoreCase) == 0)
                         {
                             primarySpawnCandidates.Add((pos, rot));
+
+                            int team = 0;
+                            string teamStr = ResolveProperty(instPtr, ecPtr, "Team");
+                            if (!string.IsNullOrEmpty(teamStr) && int.TryParse(teamStr, out int parsedTeam))
+                            {
+                                team = Mathf.Clamp(parsedTeam, 0, 2);
+                            }
+
+                            // Avoid duplicate overlapping CP entries from multiple game-mode layers (CON/CTF/1Flag)
+                            bool duplicate = false;
+                            for (int cIdx = 0; cIdx < result.CommandPosts.Count; cIdx++)
+                            {
+                                if (Vector3.SqrMagnitude(result.CommandPosts[cIdx].Position - pos) < 36f)
+                                {
+                                    duplicate = true;
+                                    break;
+                                }
+                            }
+                            if (!duplicate)
+                            {
+                                result.CommandPosts.Add(new CommandPostInfo
+                                {
+                                    Name = string.IsNullOrEmpty(instName) ? $"CP_{result.CommandPosts.Count + 1}" : instName,
+                                    Position = pos,
+                                    Rotation = rot,
+                                    InitialTeam = team
+                                });
+                            }
                         }
                         else if (ecName.IndexOf("healthrecharge", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                  ecName.IndexOf("weaponrecharge", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -314,7 +353,28 @@ namespace SWBF2VR.Loader
             result.SuggestedSpawnPoint = resolvedPos;
             result.SuggestedSpawnRotation = resolvedRot;
 
-            Debug.Log($"[SWBF2VR] Loaded '{mapLvlRelativePath}' with {result.InstanceCount} mesh instances and {result.CollisionPrimitiveCount} collision primitives. Spawn={result.SuggestedSpawnPoint}");
+            // Snap each Command Post onto walkable floor and bake a runtime NavMeshSurface for AI bots
+            for (int i = 0; i < result.CommandPosts.Count; i++)
+            {
+                CommandPostInfo cp = result.CommandPosts[i];
+                if (Physics.Raycast(cp.Position + Vector3.up * 2.0f, Vector3.down, out RaycastHit cpHit, 12f, ~0, QueryTriggerInteraction.Ignore))
+                {
+                    cp.Position = cpHit.point;
+                    result.CommandPosts[i] = cp;
+                }
+            }
+
+            // Build runtime NavMesh using physics colliders (terrain + solid buildings/floors)
+            var navSurface = root.AddComponent<NavMeshSurface>();
+            navSurface.collectObjects = CollectObjects.Children;
+            navSurface.useGeometry = UnityEngine.AI.NavMeshCollectGeometry.PhysicsColliders;
+            navSurface.layerMask = ~0;
+            navSurface.overrideVoxelSize = true;
+            navSurface.voxelSize = 0.25f;
+            navSurface.BuildNavMesh();
+            result.NavMesh = navSurface;
+
+            Debug.Log($"[SWBF2VR] Loaded '{mapLvlRelativePath}' with {result.InstanceCount} mesh instances, {result.CollisionPrimitiveCount} colliders, {result.CommandPosts.Count} Command Posts. Spawn={result.SuggestedSpawnPoint}");
             return result;
             }
             catch

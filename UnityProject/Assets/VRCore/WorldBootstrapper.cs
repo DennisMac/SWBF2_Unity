@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using SWBF2VR.Conquest;
 using SWBF2VR.Loader;
 using SWBF2VR.UI;
 
@@ -30,6 +31,7 @@ namespace SWBF2VR.Core
 
         private LocalConfig _config;
         private LoadedWorldResult _currentWorld;
+        private ConquestManager _conquest;
         private readonly List<string> _discoveredMaps = new List<string>();
         private int _currentMapIndex = -1;
 
@@ -90,6 +92,25 @@ namespace SWBF2VR.Core
                 blaster.MenuUI = menuUI;
                 blaster.BoltPool = boltPool;
             }
+
+            _conquest = FindFirstObjectByType<ConquestManager>();
+            if (_conquest == null)
+            {
+                var conqGo = new GameObject("Conquest Manager");
+                _conquest = conqGo.AddComponent<ConquestManager>();
+                _conquest.PlayerRig = PlayerRig;
+                _conquest.BoltPool = boltPool;
+                _conquest.BlasterSystem = blaster;
+            }
+
+            VRWristHUD wristHud = FindFirstObjectByType<VRWristHUD>();
+            if (wristHud == null)
+            {
+                var hudGo = new GameObject("VR Wrist HUD");
+                wristHud = hudGo.AddComponent<VRWristHUD>();
+                wristHud.PlayerRig = PlayerRig;
+                wristHud.Conquest = _conquest;
+            }
         }
 
         private void Update()
@@ -113,6 +134,7 @@ namespace SWBF2VR.Core
         {
             if (string.IsNullOrWhiteSpace(relativeLvlPath)) return;
 
+            _conquest?.ClearMatch();
             _currentWorld?.Dispose();
             _currentWorld = null;
 
@@ -130,6 +152,8 @@ namespace SWBF2VR.Core
                 {
                     PlayerRig.TeleportTo(_currentWorld.SuggestedSpawnPoint, _currentWorld.SuggestedSpawnRotation);
                 }
+
+                _conquest?.StartMatchForWorld(_currentWorld);
             }
             catch (Exception ex)
             {
