@@ -2,6 +2,7 @@ using System;
 using UnityEngine;
 using UnityEngine.AI;
 using UnityEngine.Rendering;
+using SWBF2VR.Loader;
 
 namespace SWBF2VR.Conquest
 {
@@ -32,13 +33,35 @@ namespace SWBF2VR.Conquest
         private Material _beaconMat;
         private Material _ringMat;
         private Transform _holoDiamond;
+        private GameObject _team1IconGo;
+        private GameObject _team2IconGo;
+        private GameObject _neutralIconGo;
+        private bool _visualsBuilt;
 
-        public void Initialize(string postName, int initialTeam)
+        public void Initialize(
+            string postName,
+            int initialTeam,
+            WeaponArsenalLoader arsenal = null,
+            SwbfFaction team1Faction = SwbfFaction.Rebels,
+            SwbfFaction team2Faction = SwbfFaction.Empire)
         {
             PostName = postName;
             OwnerTeam = Mathf.Clamp(initialTeam, 0, 2);
             ControlValue = OwnerTeam == 1 ? 1f : (OwnerTeam == 2 ? -1f : 0f);
-            BuildVisuals();
+            if (!_visualsBuilt)
+            {
+                BuildVisuals(arsenal, team1Faction, team2Faction);
+                _visualsBuilt = true;
+            }
+            UpdateOwnerIconVisibility();
+            UpdateVisualColor();
+        }
+
+        public void SetOwnerTeam(int team)
+        {
+            OwnerTeam = Mathf.Clamp(team, 0, 2);
+            ControlValue = OwnerTeam == 1 ? 1f : (OwnerTeam == 2 ? -1f : 0f);
+            UpdateOwnerIconVisibility();
             UpdateVisualColor();
         }
 
@@ -65,6 +88,7 @@ namespace SWBF2VR.Conquest
                 {
                     int old = OwnerTeam;
                     OwnerTeam = newOwner;
+                    UpdateOwnerIconVisibility();
                     OnOwnerChanged?.Invoke(this, old, newOwner);
                 }
             }
@@ -82,10 +106,10 @@ namespace SWBF2VR.Conquest
 
         public bool TryGetGroundedSpawnPoint(out Vector3 groundedPoint)
         {
-            for (int attempt = 0; attempt < 10; attempt++)
+            for (int attempt = 0; attempt < 12; attempt++)
             {
-                float angle = (attempt / 10f) * Mathf.PI * 2f + UnityEngine.Random.Range(-0.2f, 0.2f);
-                float dist = attempt < 5 ? UnityEngine.Random.Range(2.0f, 4.0f) : UnityEngine.Random.Range(4.0f, Mathf.Min(7.0f, CaptureRadius * 0.75f));
+                float angle = (attempt / 12f) * Mathf.PI * 2f + UnityEngine.Random.Range(-0.2f, 0.2f);
+                float dist = attempt < 6 ? UnityEngine.Random.Range(2.4f, 4.4f) : UnityEngine.Random.Range(4.4f, Mathf.Min(7.5f, CaptureRadius * 0.8f));
                 Vector3 candidate = transform.position + new Vector3(Mathf.Cos(angle) * dist, 0f, Mathf.Sin(angle) * dist);
 
                 if (NavMesh.SamplePosition(candidate, out NavMeshHit navHit, 3.0f, NavMesh.AllAreas))
@@ -93,12 +117,11 @@ namespace SWBF2VR.Conquest
                     candidate = navHit.position;
                 }
 
-                // Verify solid collider floor directly beneath candidate so players/bots never spawn over a void
-                if (Physics.Raycast(candidate + Vector3.up * 1.6f, Vector3.down, out RaycastHit hit, 6.0f, ~0, QueryTriggerInteraction.Ignore)
-                    && hit.normal.y >= 0.55f)
+                // Verify solid world floor (ignoring CP pedestal, bots, droids, vehicles, and player)
+                if (TryRaycastWorldFloor(candidate, out Vector3 floorPt))
                 {
-                    Vector3 pt = hit.point + Vector3.up * 0.15f;
-                    if (!Physics.CheckSphere(pt + Vector3.up * 1.0f, 0.26f, ~0, QueryTriggerInteraction.Ignore))
+                    Vector3 pt = floorPt + Vector3.up * 0.30f;
+                    if (!Physics.CheckSphere(pt + Vector3.up * 1.0f, 0.30f, ~0, QueryTriggerInteraction.Ignore))
                     {
                         groundedPoint = pt;
                         return true;
@@ -106,15 +129,47 @@ namespace SWBF2VR.Conquest
                 }
             }
 
-            // Fallback right next to the CP center if solid floor exists directly underneath
-            if (Physics.Raycast(transform.position + Vector3.up * 1.6f, Vector3.down, out RaycastHit centerHit, 6.0f, ~0, QueryTriggerInteraction.Ignore)
-                && centerHit.normal.y >= 0.55f)
+            // Fallback right next to the CP center if solid world floor exists
+            if (TryRaycastWorldFloor(transform.position + transform.right * 2.2f, out Vector3 centerFloor))
             {
-                groundedPoint = centerHit.point + Vector3.up * 0.15f;
+                groundedPoint = centerFloor + Vector3.up * 0.30f;
                 return true;
             }
 
-            groundedPoint = transform.position + Vector3.up * 0.25f;
+            groundedPoint = transform.position + Vector3.up * 0.35f;
+            return false;
+        }
+
+        private bool TryRaycastWorldFloor(Vector3 samplePos, out Vector3 floorPoint)
+        {
+            RaycastHit[] hits = Physics.RaycastAll(samplePos + Vector3.up * 2.2f, Vector3.down, 7.5f, ~0, QueryTriggerInteraction.Ignore);
+            float bestY = float.MinValue;
+            bool found = false;
+
+            for (int i = 0; i < hits.Length; i++)
+            {
+                Collider c = hits[i].collider;
+                if (c == null || hits[i].normal.y < 0.55f) continue;
+                if (c.transform.IsChildOf(transform)) continue;
+                if (c.GetComponentInParent<SoldierBot>() != null) continue;
+                if (c.GetComponentInParent<SupportDroidStation>() != null) continue;
+                if (c.GetComponentInParent<SWBF2VR.Core.VRPlayerRig>() != null) continue;
+                if (c.GetComponentInParent<SWBF2VR.Vehicles.VRVehicleController>() != null) continue;
+
+                if (hits[i].point.y > bestY)
+                {
+                    bestY = hits[i].point.y;
+                    floorPoint = hits[i].point;
+                    found = true;
+                }
+            }
+
+            if (found)
+            {
+                floorPoint = new Vector3(samplePos.x, bestY, samplePos.z);
+                return true;
+            }
+            floorPoint = samplePos;
             return false;
         }
 
@@ -123,16 +178,41 @@ namespace SWBF2VR.Conquest
             return TryGetGroundedSpawnPoint(out Vector3 pt) ? pt : (transform.position + Vector3.up * 0.25f);
         }
 
-        private void BuildVisuals()
+        private void BuildVisuals(WeaponArsenalLoader arsenal, SwbfFaction team1Faction, SwbfFaction team2Faction)
         {
             Shader unlit = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color");
 
-            // Vertical holographic sky beam
+            // Ground the authentic retail Command Post pedestal cleanly onto the floor right at the CP center
+            float floorLocalY = 0f;
+            if (Physics.Raycast(transform.position + Vector3.up * 2.2f, Vector3.down, out RaycastHit floorHit, 8f, ~0, QueryTriggerInteraction.Ignore)
+                && floorHit.normal.y >= 0.55f)
+            {
+                floorLocalY = floorHit.point.y - transform.position.y;
+            }
+
+            if (arsenal != null && arsenal.CommandPostModel != null && arsenal.CommandPostModel.RenderMesh != null)
+            {
+                ImportedModel cpModel = arsenal.CommandPostModel;
+                Bounds b = cpModel.RenderMesh.bounds;
+                var baseGo = new GameObject("CP_Pedestal_" + cpModel.Name);
+                baseGo.transform.SetParent(transform, false);
+                baseGo.transform.localPosition = new Vector3(-b.center.x, floorLocalY - b.min.y, -b.center.z);
+                baseGo.AddComponent<MeshFilter>().sharedMesh = cpModel.RenderMesh;
+                baseGo.AddComponent<MeshRenderer>().sharedMaterials = cpModel.Materials;
+
+                // Low collider around the pedestal base so players/bots step around it cleanly
+                var cap = baseGo.AddComponent<CapsuleCollider>();
+                cap.radius = Mathf.Clamp(Mathf.Max(b.extents.x, b.extents.z) * 0.72f, 0.55f, 1.35f);
+                cap.height = Mathf.Clamp(b.size.y, 0.6f, 2.2f);
+                cap.center = new Vector3(b.center.x, b.min.y + cap.height * 0.5f, b.center.z);
+            }
+
+            // Vertical holographic sky beam rising from the center of the Command Post pedestal
             var beam = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             beam.name = "CP_HoloBeam";
             Destroy(beam.GetComponent<Collider>());
             beam.transform.SetParent(transform, false);
-            beam.transform.localPosition = new Vector3(0f, 9f, 0f);
+            beam.transform.localPosition = new Vector3(0f, floorLocalY + 9f, 0f);
             beam.transform.localScale = new Vector3(0.32f, 9f, 0.32f);
             var beamMr = beam.GetComponent<MeshRenderer>();
             beamMr.shadowCastingMode = ShadowCastingMode.Off;
@@ -145,18 +225,25 @@ namespace SWBF2VR.Conquest
             _beaconMat.renderQueue = (int)RenderQueue.Transparent;
             beamMr.material = _beaconMat;
 
-            // Floating rotating holo diamond
-            var diamond = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            diamond.name = "CP_HoloDiamond";
-            Destroy(diamond.GetComponent<Collider>());
-            diamond.transform.SetParent(transform, false);
-            diamond.transform.localPosition = new Vector3(0f, 3.2f, 0f);
-            diamond.transform.localRotation = Quaternion.Euler(45f, 0f, 45f);
-            diamond.transform.localScale = Vector3.one * 0.72f;
-            var diaMr = diamond.GetComponent<MeshRenderer>();
+            // Floating rotating holo faction emblem (real SWBF2 faction icon when captured, diamond when neutral)
+            var holoRoot = new GameObject("CP_HoloIconRoot");
+            holoRoot.transform.SetParent(transform, false);
+            holoRoot.transform.localPosition = new Vector3(0f, floorLocalY + 3.2f, 0f);
+            _holoDiamond = holoRoot.transform;
+
+            _team1IconGo = BuildFactionIconChild(holoRoot.transform, GetIconModel(arsenal, team1Faction), "Holo_Team1");
+            _team2IconGo = BuildFactionIconChild(holoRoot.transform, GetIconModel(arsenal, team2Faction), "Holo_Team2");
+
+            var neutralDiamond = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            neutralDiamond.name = "Holo_Neutral";
+            Destroy(neutralDiamond.GetComponent<Collider>());
+            neutralDiamond.transform.SetParent(holoRoot.transform, false);
+            neutralDiamond.transform.localRotation = Quaternion.Euler(45f, 0f, 45f);
+            neutralDiamond.transform.localScale = Vector3.one * 0.72f;
+            var diaMr = neutralDiamond.GetComponent<MeshRenderer>();
             diaMr.shadowCastingMode = ShadowCastingMode.Off;
             diaMr.material = _beaconMat;
-            _holoDiamond = diamond.transform;
+            _neutralIconGo = neutralDiamond;
 
             // Ground capture ring
             var ringGo = new GameObject("CP_CaptureRing");
@@ -173,10 +260,51 @@ namespace SWBF2VR.Conquest
             for (int i = 0; i <= segs; i++)
             {
                 float a = (i / (float)segs) * Mathf.PI * 2f;
-                lr.SetPosition(i, new Vector3(Mathf.Cos(a) * CaptureRadius, 0.18f, Mathf.Sin(a) * CaptureRadius));
+                lr.SetPosition(i, new Vector3(Mathf.Cos(a) * CaptureRadius, floorLocalY + 0.18f, Mathf.Sin(a) * CaptureRadius));
             }
             _ringMat = new Material(unlit);
             lr.material = _ringMat;
+        }
+
+        private GameObject BuildFactionIconChild(Transform parent, ImportedModel iconModel, string name)
+        {
+            if (iconModel == null || iconModel.RenderMesh == null) return null;
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            Bounds b = iconModel.RenderMesh.bounds;
+            float maxDim = Mathf.Max(b.size.x, b.size.y, b.size.z);
+            float scale = maxDim > 0.01f ? Mathf.Clamp(1.35f / maxDim, 0.35f, 3.0f) : 1f;
+            go.transform.localScale = Vector3.one * scale;
+            go.transform.localPosition = -b.center * scale;
+            go.AddComponent<MeshFilter>().sharedMesh = iconModel.RenderMesh;
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.shadowCastingMode = ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+            Material[] mats = new Material[Mathf.Max(1, iconModel.RenderMesh.subMeshCount)];
+            for (int i = 0; i < mats.Length; i++) mats[i] = _beaconMat;
+            mr.sharedMaterials = mats;
+            return go;
+        }
+
+        private static ImportedModel GetIconModel(WeaponArsenalLoader arsenal, SwbfFaction faction)
+        {
+            if (arsenal == null) return null;
+            return faction switch
+            {
+                SwbfFaction.Republic => arsenal.RepublicIconModel,
+                SwbfFaction.CIS => arsenal.CisIconModel,
+                SwbfFaction.Rebels => arsenal.RebelIconModel,
+                _ => arsenal.EmpireIconModel
+            };
+        }
+
+        private void UpdateOwnerIconVisibility()
+        {
+            bool showT1 = OwnerTeam == 1 && _team1IconGo != null;
+            bool showT2 = OwnerTeam == 2 && _team2IconGo != null;
+            if (_team1IconGo != null) _team1IconGo.SetActive(showT1);
+            if (_team2IconGo != null) _team2IconGo.SetActive(showT2);
+            if (_neutralIconGo != null) _neutralIconGo.SetActive(!showT1 && !showT2);
         }
 
         private void UpdateVisualColor()

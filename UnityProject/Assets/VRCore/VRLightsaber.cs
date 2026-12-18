@@ -133,6 +133,12 @@ namespace SWBF2VR.Core
             }
         }
 
+        public void RestoreForceEnergy(float amount)
+        {
+            if (amount <= 0f) return;
+            ForceEnergy = Mathf.Min(MaxForce, ForceEnergy + amount);
+        }
+
         public bool TryConsumeForceJump()
         {
             if (!IsEquipped || ForceEnergy < ForceJumpCost) return false;

@@ -476,6 +476,7 @@ namespace SWBF2VR.Editor
             string[] alwaysIncludeNames =
             {
                 "SWBF2VR/TerrainURP",
+                "SWBF2VR/CollisionDebug",
                 "Universal Render Pipeline/Lit",
                 "Universal Render Pipeline/Unlit",
                 "Universal Render Pipeline/Simple Lit",
@@ -554,6 +555,7 @@ namespace SWBF2VR.Editor
             CreateKeepAliveMaterial("KeepAlive_URP_SimpleLit", "Universal Render Pipeline/Simple Lit", null);
             CreateKeepAliveMaterial("KeepAlive_URP_Unlit", "Universal Render Pipeline/Unlit", null);
             CreateKeepAliveMaterial("KeepAlive_TerrainURP", "SWBF2VR/TerrainURP", null);
+            CreateKeepAliveMaterial("KeepAlive_CollisionDebug", "SWBF2VR/CollisionDebug", null);
         }
 
         private static void CreateKeepAliveMaterial(string fileName, string shaderName, System.Action<Material> configure)

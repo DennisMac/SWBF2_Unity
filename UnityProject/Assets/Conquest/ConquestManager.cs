@@ -30,6 +30,7 @@ namespace SWBF2VR.Conquest
         public BlasterBoltPool BoltPool;
         public VRBlasterSystem BlasterSystem;
         public VehicleManager Vehicles;
+        public SpaceBattleManager SpaceBattle;
 
         [Header("Match Settings")]
         public int BotsPerTeam = 8;
@@ -66,6 +67,10 @@ namespace SWBF2VR.Conquest
         public int Team1CommandPosts { get; private set; }
         public int Team2CommandPosts { get; private set; }
         public int TotalCommandPosts => _commandPosts.Count;
+        public IReadOnlyList<CommandPostZone> CommandPosts => _commandPosts;
+        public IReadOnlyList<SoldierBot> Team1Bots => _team1Bots;
+        public IReadOnlyList<SoldierBot> Team2Bots => _team2Bots;
+        public bool IsSpaceBattle => _activeWorld != null && _activeWorld.IsSpaceMap;
         public float PlayerHealth { get; private set; }
         public int PlayerKills { get; private set; }
         public string MatchStatus { get; private set; } = string.Empty;
@@ -102,6 +107,7 @@ namespace SWBF2VR.Conquest
             if (BoltPool == null) BoltPool = FindFirstObjectByType<BlasterBoltPool>();
             if (BlasterSystem == null) BlasterSystem = FindFirstObjectByType<VRBlasterSystem>();
             if (Vehicles == null) Vehicles = FindFirstObjectByType<VehicleManager>();
+            if (SpaceBattle == null) SpaceBattle = FindFirstObjectByType<SpaceBattleManager>();
 
             ResolveActiveEra(world.WorldName);
             BlasterSystem?.EquipDefaultWeaponForFaction(Team1Faction);
@@ -136,7 +142,7 @@ namespace SWBF2VR.Conquest
                     cpGo.transform.SetPositionAndRotation(info.Position, info.Rotation);
 
                     var zone = cpGo.AddComponent<CommandPostZone>();
-                    zone.Initialize(info.Name, team);
+                    zone.Initialize(info.Name, team, BlasterSystem != null ? BlasterSystem.Arsenal : null, Team1Faction, Team2Faction);
                     zone.OnOwnerChanged += HandleCommandPostChanged;
                     _commandPosts.Add(zone);
                 }
@@ -144,6 +150,9 @@ namespace SWBF2VR.Conquest
                 // Guarantee at least one Team 1 CP and one Team 2 CP
                 EnsureTeamHasCP(1);
                 EnsureTeamHasCP(2);
+
+                // Place an FX-7 Medical Droid and a GNK Weapon Gonk Droid beside every Command Post
+                SpawnSupportDroidsAtCommandPosts();
 
                 // Spawn VR player cleanly at a verified grounded friendly Command Post
                 // (or keep WorldImporter's verified SuggestedSpawnPoint if no CP has solid floor)
@@ -156,6 +165,10 @@ namespace SWBF2VR.Conquest
 
             RecountCommandPosts();
             Vehicles?.SpawnVehiclesForWorld(world, ActiveEra);
+            if (world.IsSpaceMap)
+            {
+                SpaceBattle?.StartSpaceBattle(world, ActiveEra);
+            }
             Debug.Log($"[SWBF2VR] Conquest started on '{world.WorldName}' ({ActiveEra}: {Team1Faction} vs {Team2Faction}): {_commandPosts.Count} Command Posts, {BotsPerTeam}v{BotsPerTeam} bots.");
         }
 
@@ -213,7 +226,7 @@ namespace SWBF2VR.Conquest
             {
                 if (_commandPosts[i].OwnerTeam == 0)
                 {
-                    _commandPosts[i].Initialize(_commandPosts[i].PostName, team);
+                    _commandPosts[i].SetOwnerTeam(team);
                     return;
                 }
             }
@@ -221,7 +234,7 @@ namespace SWBF2VR.Conquest
             if (_commandPosts.Count >= 2)
             {
                 int idx = team == 1 ? 0 : _commandPosts.Count - 1;
-                _commandPosts[idx].Initialize(_commandPosts[idx].PostName, team);
+                _commandPosts[idx].SetOwnerTeam(team);
             }
         }
 
@@ -433,12 +446,16 @@ namespace SWBF2VR.Conquest
                 }
             }
 
-            // Team 2 (Enemy) also targets the VR player
+            // Team 2 also engages the VR player when they are the closest visible target, including inside a vehicle.
             if (seeker.Team == 2 && PlayerRig != null && PlayerRig.PlayerCamera != null)
             {
-                Vector3 playerPt = PlayerRig.PlayerCamera.transform.position - Vector3.up * 0.25f;
+                Vector3 playerPt = PlayerRig.PlayerCamera.transform.position - Vector3.up * 0.22f;
                 float dSq = Vector3.SqrMagnitude(playerPt - eyePos);
-                if (dSq < bestDistSq && HasLineOfSight(eyePos, playerPt, seeker.transform, PlayerRig.transform))
+                Transform vehicleRoot = PlayerRig.IsInVehicle && PlayerRig.ActiveVehicle != null
+                    ? PlayerRig.ActiveVehicle.transform
+                    : null;
+                if (dSq < bestDistSq
+                    && HasLineOfSight(eyePos, playerPt, seeker.transform, PlayerRig.transform, vehicleRoot))
                 {
                     bestTarget = PlayerRig.PlayerCamera.transform;
                 }
@@ -447,7 +464,7 @@ namespace SWBF2VR.Conquest
             return bestTarget;
         }
 
-        private static bool HasLineOfSight(Vector3 from, Vector3 to, Transform ignoreSelf, Transform targetRoot)
+        private static bool HasLineOfSight(Vector3 from, Vector3 to, Transform ignoreSelf, Transform targetRoot, Transform extraTargetRoot = null)
         {
             Vector3 dir = to - from;
             float dist = dir.magnitude;
@@ -455,7 +472,9 @@ namespace SWBF2VR.Conquest
 
             if (Physics.Raycast(from, dir / dist, out RaycastHit hit, dist - 0.35f, ~0, QueryTriggerInteraction.Ignore))
             {
-                if (hit.transform.IsChildOf(ignoreSelf) || hit.transform.IsChildOf(targetRoot))
+                if (hit.transform.IsChildOf(ignoreSelf)
+                    || hit.transform.IsChildOf(targetRoot)
+                    || (extraTargetRoot != null && hit.transform.IsChildOf(extraTargetRoot)))
                 {
                     return true;
                 }
@@ -464,29 +483,43 @@ namespace SWBF2VR.Conquest
             return true;
         }
 
-        public CommandPostZone PickObjectiveForTeam(int team, Vector3 fromPos)
+        public CommandPostZone PickObjectiveForTeam(int team, Vector3 fromPos, SoldierBot seeker)
         {
+            List<SoldierBot> mates = team == 1 ? _team1Bots : _team2Bots;
             CommandPostZone best = null;
-            float bestDistSq = float.MaxValue;
+            float bestScore = float.MaxValue;
 
-            // Prefer enemy or neutral CPs
             for (int i = 0; i < _commandPosts.Count; i++)
             {
                 CommandPostZone cp = _commandPosts[i];
-                if (cp.OwnerTeam == team) continue;
-                float dSq = Vector3.SqrMagnitude(cp.transform.position - fromPos);
-                if (dSq < bestDistSq)
+                if (cp == null) continue;
+
+                int crowd = 0;
+                for (int m = 0; m < mates.Count; m++)
                 {
-                    bestDistSq = dSq;
+                    SoldierBot mate = mates[m];
+                    if (mate == null || mate == seeker || !mate.IsAlive) continue;
+                    if (mate.ObjectiveCP == cp) crowd++;
+                }
+
+                float dist = Vector3.Distance(cp.transform.position, fromPos);
+                // Crowd cost keeps a squad from collapsing onto one post. Unowned posts stay slightly preferred.
+                float score = dist + crowd * 42f;
+                if (cp.OwnerTeam == team) score += 22f;
+                if (score < bestScore)
+                {
+                    bestScore = score;
                     best = cp;
                 }
             }
 
-            if (best == null && _commandPosts.Count > 0)
-            {
-                best = _commandPosts[Random.Range(0, _commandPosts.Count)];
-            }
             return best;
+        }
+
+        public void HealPlayer(float amount)
+        {
+            if (_matchOver || amount <= 0f) return;
+            PlayerHealth = Mathf.Min(MaxPlayerHealth, PlayerHealth + amount);
         }
 
         public void DamagePlayer(float amount)
@@ -526,6 +559,29 @@ namespace SWBF2VR.Conquest
             {
                 BlasterBoltPool.PlayOneShot3D(PlayerRig.transform.position, arsenal.HitMarkerSound, 0.55f, 5f, 30f, headshot ? 1.35f : 1.0f);
             }
+        }
+
+        public void NotifySpaceObjectiveScored(int damagedTeam, int ticketLoss, bool playerKill)
+        {
+            if (damagedTeam == 1) Team1Tickets = Mathf.Max(0, Team1Tickets - ticketLoss);
+            else if (damagedTeam == 2) Team2Tickets = Mathf.Max(0, Team2Tickets - ticketLoss);
+
+            if (playerKill)
+            {
+                PlayerKills++;
+            }
+
+            if (ticketLoss >= 10 && PlayerRig != null)
+            {
+                WeaponArsenalLoader arsenal = BlasterSystem != null ? BlasterSystem.Arsenal : null;
+                AudioClip chime = damagedTeam == 2 ? arsenal?.CaptureSound : arsenal?.LostSound;
+                if (chime != null)
+                {
+                    BlasterBoltPool.PlayOneShot3D(PlayerRig.transform.position, chime, 0.75f, 4f, 40f);
+                }
+            }
+
+            CheckVictoryCondition();
         }
 
         public void NotifyBotKilled(SoldierBot bot, bool killedByPlayer)
@@ -586,6 +642,79 @@ namespace SWBF2VR.Conquest
             }
         }
 
+        private void SpawnSupportDroidsAtCommandPosts()
+        {
+            WeaponArsenalLoader arsenal = BlasterSystem != null ? BlasterSystem.Arsenal : null;
+            int placed = 0;
+
+            for (int i = 0; i < _commandPosts.Count; i++)
+            {
+                CommandPostZone cp = _commandPosts[i];
+                if (cp == null) continue;
+
+                Vector3 cpPos = cp.transform.position;
+                Vector3 right = cp.transform.right;
+                Vector3 fwd = cp.transform.forward;
+
+                if (TryFindDroidSpot(cpPos, new[] { right * 6.8f, -right * 6.8f, fwd * 6.8f, -fwd * 6.8f }, out Vector3 medPos))
+                {
+                    Vector3 lookMed = cpPos - medPos;
+                    lookMed.y = 0f;
+                    Quaternion medRot = lookMed.sqrMagnitude > 0.01f ? Quaternion.LookRotation(lookMed.normalized, Vector3.up) : cp.transform.rotation;
+                    CreateSupportDroid($"MedDroid_{cp.PostName}", SupportDroidType.Medical, medPos, medRot, arsenal, cp);
+                    placed++;
+                }
+
+                if (TryFindDroidSpot(cpPos, new[] { -right * 6.8f, -fwd * 6.8f, right * 6.8f + fwd * 3.5f, fwd * 6.8f }, out Vector3 ammoPos))
+                {
+                    Vector3 lookAmmo = cpPos - ammoPos;
+                    lookAmmo.y = 0f;
+                    Quaternion ammoRot = lookAmmo.sqrMagnitude > 0.01f ? Quaternion.LookRotation(lookAmmo.normalized, Vector3.up) : cp.transform.rotation;
+                    CreateSupportDroid($"GonkDroid_{cp.PostName}", SupportDroidType.Ammo, ammoPos, ammoRot, arsenal, cp);
+                    placed++;
+                }
+            }
+
+            if (placed > 0)
+            {
+                Debug.Log($"[SWBF2VR] Spawned {placed} Medical & Weapon Gonk droids across {_commandPosts.Count} Command Posts.");
+            }
+        }
+
+        private void CreateSupportDroid(string name, SupportDroidType type, Vector3 pos, Quaternion rot, WeaponArsenalLoader arsenal, CommandPostZone ownerCP)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(_conquestRoot.transform, false);
+            go.transform.SetPositionAndRotation(pos, rot);
+            var droid = go.AddComponent<SupportDroidStation>();
+            droid.Initialize(type, arsenal, this, PlayerRig, BlasterSystem, ownerCP);
+        }
+
+        private static bool TryFindDroidSpot(Vector3 cpPos, Vector3[] offsets, out Vector3 groundedPos)
+        {
+            for (int i = 0; i < offsets.Length; i++)
+            {
+                Vector3 cand = cpPos + offsets[i];
+                // Raycast from just 2.2m above the CP so indoor maps (Death Star, Tantive IV, Space Hangars) stay on the floor
+                if (Physics.Raycast(cand + Vector3.up * 2.2f, Vector3.down, out RaycastHit hit, 8f, ~0, QueryTriggerInteraction.Ignore)
+                    && hit.normal.y > 0.65f
+                    && Mathf.Abs(hit.point.y - cpPos.y) <= 2.5f)
+                {
+                    groundedPos = hit.point;
+                    return true;
+                }
+            }
+
+            if (Physics.Raycast(cpPos + Vector3.up * 2.2f, Vector3.down, out RaycastHit fallbackHit, 8f, ~0, QueryTriggerInteraction.Ignore))
+            {
+                groundedPos = fallbackHit.point + offsets[0] * 0.65f;
+                return true;
+            }
+
+            groundedPos = cpPos + offsets[0];
+            return true;
+        }
+
         private CommandPostZone FindFirstCPForTeam(int team)
         {
             for (int i = 0; i < _commandPosts.Count; i++)
@@ -605,6 +734,7 @@ namespace SWBF2VR.Conquest
 
         public void ClearMatch()
         {
+            SpaceBattle?.ClearSpaceBattle();
             Vehicles?.ClearVehicles();
             _commandPosts.Clear();
             _team1Bots.Clear();

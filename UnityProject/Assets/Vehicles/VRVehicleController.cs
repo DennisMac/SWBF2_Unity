@@ -26,6 +26,12 @@ namespace SWBF2VR.Vehicles
         public Transform SeatAnchor => _seatAnchor;
         public float CurrentSpeed { get; private set; }
 
+        /// <summary>
+        /// When true, stick or mouse up dives and down climbs. Off by default, so stick up still climbs.
+        /// Shared by every starfighter, including ones spawned after the toggle.
+        /// </summary>
+        public static bool InvertFlightPitch;
+
         private VehicleManager _manager;
         private BlasterBoltPool _boltPool;
         private ConquestManager _conquest;
@@ -66,6 +72,10 @@ namespace SWBF2VR.Vehicles
         private Transform _hpBarFill;
         private Material _hpBarMat;
         private GameObject _reticleGo;
+        private GameObject _lockBracketGo;
+        private GameObject _leadPipGo;
+        private SpaceBattleManager _spaceBattle;
+        private SpaceLockInfo _activeSpaceLock;
 
         // Runtime physics & combat state
         private Vector3 _velocity;
@@ -126,9 +136,9 @@ namespace SWBF2VR.Vehicles
             {
                 DisplayName = def.DisplayName + " Missile",
                 BoltColor = new Color(1.0f, 0.56f, 0.14f),
-                BoltSpeed = 64f,
-                BoltLength = 1.25f,
-                BoltRadius = 0.10f,
+                BoltSpeed = isSpaceMap ? 165f : 64f,
+                BoltLength = isSpaceMap ? 2.8f : 1.25f,
+                BoltRadius = isSpaceMap ? 0.18f : 0.10f,
                 IsExplosive = true
             };
 
@@ -307,6 +317,35 @@ namespace SWBF2VR.Vehicles
             pipMat.SetColor(BaseColorId, retCol);
             pipMat.color = retCol;
             pipMr.material = pipMat;
+
+            // Space Battle 3D Target Lock diamond + predictive lead pip (world-space markers projected along sightline)
+            _lockBracketGo = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            _lockBracketGo.name = "SpaceTargetLockDiamond";
+            Destroy(_lockBracketGo.GetComponent<Collider>());
+            _lockBracketGo.transform.SetParent(transform, false);
+            var lockMr = _lockBracketGo.GetComponent<MeshRenderer>();
+            lockMr.shadowCastingMode = ShadowCastingMode.Off;
+            lockMr.receiveShadows = false;
+            var lockMat = new Material(unlit);
+            Color lockCol = new Color(1.0f, 0.22f, 0.16f) * 2.0f;
+            lockMat.SetColor(BaseColorId, lockCol);
+            lockMat.color = lockCol;
+            lockMr.material = lockMat;
+            _lockBracketGo.SetActive(false);
+
+            _leadPipGo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            _leadPipGo.name = "SpaceLeadPip";
+            Destroy(_leadPipGo.GetComponent<Collider>());
+            _leadPipGo.transform.SetParent(transform, false);
+            var leadMr = _leadPipGo.GetComponent<MeshRenderer>();
+            leadMr.shadowCastingMode = ShadowCastingMode.Off;
+            leadMr.receiveShadows = false;
+            var leadMat = new Material(unlit);
+            Color leadCol = new Color(1.0f, 0.90f, 0.20f) * 2.2f;
+            leadMat.SetColor(BaseColorId, leadCol);
+            leadMat.color = leadCol;
+            leadMr.material = leadMat;
+            _leadPipGo.SetActive(false);
 
             _cockpitHudRoot.SetActive(false);
             _reticleGo.SetActive(false);
@@ -523,6 +562,9 @@ namespace SWBF2VR.Vehicles
 
             if (_cockpitHudRoot != null) _cockpitHudRoot.SetActive(false);
             if (_reticleGo != null) _reticleGo.SetActive(false);
+            if (_lockBracketGo != null) _lockBracketGo.SetActive(false);
+            if (_leadPipGo != null) _leadPipGo.SetActive(false);
+            _activeSpaceLock = default;
 
             Vector3 exitPos = FindSafeExitPosition();
             Quaternion exitRot = Quaternion.Euler(0f, _yaw, 0f);
@@ -541,6 +583,12 @@ namespace SWBF2VR.Vehicles
                 _visualPitch = 0f;
                 SnapToGroundAt(transform.position, Quaternion.Euler(0f, _yaw, 0f));
             }
+        }
+
+        public void RepairHull(float amount)
+        {
+            if (_isDestroyed || amount <= 0f || Definition == null) return;
+            CurrentHealth = Mathf.Min(Definition.MaxHealth, CurrentHealth + amount);
         }
 
         public void ApplyDamage(float damage, Vector3 hitPoint, int attackerTeam)
@@ -721,6 +769,7 @@ namespace SWBF2VR.Vehicles
             // Sync VR rig cleanly to active cockpit/chase anchor after vehicle movement
             UpdateChaseAnchorAntiClip();
             _pilot.SyncToVehicleSeat(_activeCamAnchor);
+            UpdateSpaceTargetLock();
             UpdateCockpitHud();
             UpdateEngineAudio(CurrentSpeed / Mathf.Max(1f, Definition.MaxSpeed), secondaryOrBoost && !Definition.HasSecondaryRockets, dt);
         }
@@ -873,7 +922,7 @@ namespace SWBF2VR.Vehicles
             // Yaw from right stick X, Pitch from right stick Y (wider pitch & higher speed in Space Battles)
             _yaw += rightStick.x * Definition.TurnSpeed * dt;
             float maxPitch = _isSpaceMap ? 72f : 38f;
-            float pitchInput = -rightStick.y;
+            float pitchInput = (InvertFlightPitch ? 1f : -1f) * rightStick.y;
             if (Mathf.Abs(pitchInput) > 0.08f)
             {
                 _pitch = Mathf.Clamp(_pitch + pitchInput * (_isSpaceMap ? 68f : 52f) * dt, -maxPitch, maxPitch);
@@ -1077,17 +1126,79 @@ namespace SWBF2VR.Vehicles
                 }
             }
 
+            // In Space Battles, converge onto the locked enemy fighter's predictive lead point or subsystem
+            if (_isSpaceMap && _activeSpaceLock.HasTarget)
+            {
+                Vector3 toLead = (_activeSpaceLock.LeadPosition - aimOrigin).normalized;
+                if (Vector3.Angle(aimDir, toLead) <= 16f)
+                {
+                    return _activeSpaceLock.LeadPosition;
+                }
+            }
+
             // Subtle target lock assist toward enemy bots inside an 8-degree cone
             if (_conquest != null && _conquest.TryFindEnemyInCone(aimOrigin, aimDir, 130f, 8f, out Vector3 enemyPt))
             {
                 return enemyPt;
             }
 
-            if (Physics.Raycast(aimOrigin + aimDir * 3.5f, aimDir, out RaycastHit hit, 160f, ~0, QueryTriggerInteraction.Ignore))
+            float maxCast = _isSpaceMap ? 1200f : 160f;
+            if (Physics.Raycast(aimOrigin + aimDir * 3.5f, aimDir, out RaycastHit hit, maxCast, ~0, QueryTriggerInteraction.Ignore))
             {
                 return hit.point;
             }
-            return aimOrigin + aimDir * 140f;
+            return aimOrigin + aimDir * (_isSpaceMap ? 900f : 140f);
+        }
+
+        private void UpdateSpaceTargetLock()
+        {
+            if (!_isSpaceMap || Definition.Archetype != VehicleArchetype.Starfighter)
+            {
+                _activeSpaceLock = default;
+                if (_lockBracketGo != null && _lockBracketGo.activeSelf) _lockBracketGo.SetActive(false);
+                if (_leadPipGo != null && _leadPipGo.activeSelf) _leadPipGo.SetActive(false);
+                return;
+            }
+
+            if (_spaceBattle == null) _spaceBattle = FindFirstObjectByType<SpaceBattleManager>();
+            if (_spaceBattle == null || !_spaceBattle.IsSpaceBattleActive)
+            {
+                _activeSpaceLock = default;
+                return;
+            }
+
+            Vector3 eye = _activeCamAnchor != null ? _activeCamAnchor.position : _seatAnchor.position;
+            _activeSpaceLock = _spaceBattle.FindPilotTargetLock(eye, transform.forward, Definition.PrimaryBoltSpeed);
+
+            if (_activeSpaceLock.HasTarget)
+            {
+                // Project glowing 3D lock diamond & predictive lead pip at 24m along the sightline so they never clip behind hulls
+                Vector3 dirToTarget = (_activeSpaceLock.TargetPosition - eye).normalized;
+                if (_lockBracketGo != null)
+                {
+                    _lockBracketGo.SetActive(true);
+                    _lockBracketGo.transform.position = eye + dirToTarget * 24f;
+                    _lockBracketGo.transform.rotation = Quaternion.LookRotation(dirToTarget) * Quaternion.Euler(45f, 45f, Time.time * 90f);
+                    _lockBracketGo.transform.localScale = Vector3.one * (_activeSpaceLock.IsSubsystem ? 0.65f : 0.48f);
+                }
+
+                bool showLead = !_activeSpaceLock.IsSubsystem && Vector3.SqrMagnitude(_activeSpaceLock.LeadPosition - _activeSpaceLock.TargetPosition) > 4f;
+                if (_leadPipGo != null)
+                {
+                    _leadPipGo.SetActive(showLead);
+                    if (showLead)
+                    {
+                        Vector3 dirToLead = (_activeSpaceLock.LeadPosition - eye).normalized;
+                        _leadPipGo.transform.position = eye + dirToLead * 22f;
+                        _leadPipGo.transform.localScale = Vector3.one * 0.32f;
+                    }
+                }
+            }
+            else
+            {
+                if (_lockBracketGo != null && _lockBracketGo.activeSelf) _lockBracketGo.SetActive(false);
+                if (_leadPipGo != null && _leadPipGo.activeSelf) _leadPipGo.SetActive(false);
+            }
         }
 
         private void UpdateCockpitHud()
@@ -1114,9 +1225,12 @@ namespace SWBF2VR.Vehicles
                 : "LT: BOOST";
             string camTag = _isThirdPerson ? "3P CHASE" : "1P COCKPIT";
             Vector3 activePos = _isThirdPerson ? (_defaultChaseLocalOffset + _chaseUserDelta) : (Definition.SeatLocalOffset + _cockpitUserDelta);
+            string lockLine = _activeSpaceLock.HasTarget
+                ? $"  |  LOCK: {_activeSpaceLock.Label.ToUpperInvariant()} {Mathf.RoundToInt(_activeSpaceLock.Distance)}M ({Mathf.RoundToInt(_activeSpaceLock.HealthFraction * 100f)}%)"
+                : string.Empty;
             _cockpitHudText.text =
-                $"{Definition.DisplayName.ToUpperInvariant()}  |  HULL {Mathf.RoundToInt(hpPct * 100f)}%  |  {camTag} (Y:{activePos.y:F1} Z:{activePos.z:F1})\n" +
-                $"{kmh} KM/H  |  {secLabel}  |  B/C: CAM  |  HOLD X+STICKS: ADJUST  |  L-GRIP/F: EXIT";
+                $"{Definition.DisplayName.ToUpperInvariant()}  |  HULL {Mathf.RoundToInt(hpPct * 100f)}%  |  {camTag}{lockLine}\n" +
+                $"{kmh} KM/H  |  {secLabel}  |  B/C: CAM  |  L-GRIP/F: EXIT";
         }
 
         private void UpdateEngineAudio(float normalizedSpeed, bool boosting, float dt)

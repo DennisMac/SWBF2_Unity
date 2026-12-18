@@ -26,6 +26,7 @@ namespace SWBF2VR.Conquest
         public BotClass Role { get; private set; } = BotClass.Assault;
         public bool IsDroid { get; private set; }
         public bool IsAlive { get; private set; } = true;
+        public CommandPostZone ObjectiveCP => _objectiveCP;
         public float Health { get; private set; } = 100f;
         public float MaxHealth = 100f;
 
@@ -51,6 +52,9 @@ namespace SWBF2VR.Conquest
         // AI state
         private CommandPostZone _objectiveCP;
         private Transform _currentTarget;
+        private Vector3 _prevTargetPos;
+        private Vector3 _estimatedTargetVel;
+        private bool _hasPrevTargetPos;
         private float _aiThinkTimer;
         private float _fireCooldown;
         private float _strafePhase;
@@ -89,23 +93,23 @@ namespace SWBF2VR.Conquest
             {
                 case BotClass.Sniper:
                     MaxHealth = 80f;
-                    _visionRange = 80f;
-                    _preferredCombatRange = 46f;
-                    _aimSpreadDeg = 1.2f;
+                    _visionRange = 78f;
+                    _preferredCombatRange = 44f;
+                    _aimSpreadDeg = 1.1f;
                     _boltDamage = 26f;
                     break;
                 case BotClass.Heavy:
                     MaxHealth = 125f;
-                    _visionRange = 58f;
+                    _visionRange = 56f;
                     _preferredCombatRange = 28f;
-                    _aimSpreadDeg = 2.2f;
+                    _aimSpreadDeg = 2.1f;
                     _boltDamage = 45f;
                     break;
                 default:
                     MaxHealth = 100f;
-                    _visionRange = 52f;
-                    _preferredCombatRange = 22f;
-                    _aimSpreadDeg = 3.2f;
+                    _visionRange = 50f;
+                    _preferredCombatRange = 24f;
+                    _aimSpreadDeg = 2.8f;
                     _boltDamage = 14f;
                     break;
             }
@@ -276,6 +280,13 @@ namespace SWBF2VR.Conquest
             if (fromPlayer)
             {
                 _manager?.NotifyPlayerHit(headshot);
+                // Immediately turn & return fire when shot by the VR player
+                if (Team == 2 && _manager != null && _manager.PlayerRig != null && _manager.PlayerRig.PlayerCamera != null)
+                {
+                    _currentTarget = _manager.PlayerRig.PlayerCamera.transform;
+                    _hasPrevTargetPos = false;
+                    _fireCooldown = Mathf.Min(_fireCooldown, 0.22f);
+                }
             }
 
             if (Health <= 0f)
@@ -370,7 +381,7 @@ namespace SWBF2VR.Conquest
 
             if (_aiThinkTimer <= 0f)
             {
-                _aiThinkTimer = UnityEngine.Random.Range(0.35f, 0.65f);
+                _aiThinkTimer = UnityEngine.Random.Range(0.40f, 0.70f);
                 EvaluateTargetAndObjective();
             }
 
@@ -383,12 +394,18 @@ namespace SWBF2VR.Conquest
             if (_manager == null) return;
 
             // 1. Acquire closest visible enemy (enemy bot or VR player)
+            Transform prevTarget = _currentTarget;
             _currentTarget = _manager.FindNearestVisibleEnemy(this, _visionRange);
-
-            // 2. Pick an objective Command Post to attack or defend
-            if (_objectiveCP == null || (_objectiveCP.OwnerTeam == Team && UnityEngine.Random.value < 0.45f))
+            if (_currentTarget != prevTarget)
             {
-                _objectiveCP = _manager.PickObjectiveForTeam(Team, transform.position);
+                _hasPrevTargetPos = false;
+                _estimatedTargetVel = Vector3.zero;
+            }
+
+            // 2. Spread across posts. Defenders mostly stay; they rarely all peel off to the same attack.
+            if (_objectiveCP == null || (_objectiveCP.OwnerTeam == Team && UnityEngine.Random.value < 0.08f))
+            {
+                _objectiveCP = _manager.PickObjectiveForTeam(Team, transform.position, this);
             }
         }
 
@@ -399,10 +416,21 @@ namespace SWBF2VR.Conquest
             if (_currentTarget != null)
             {
                 Vector3 targetPos = _currentTarget.position;
+                if (_hasPrevTargetPos && dt > 0.0001f)
+                {
+                    Vector3 instantVel = (targetPos - _prevTargetPos) / dt;
+                    if (instantVel.sqrMagnitude < 45f * 45f)
+                    {
+                        _estimatedTargetVel = Vector3.Lerp(_estimatedTargetVel, instantVel, dt * 8f);
+                    }
+                }
+                _prevTargetPos = targetPos;
+                _hasPrevTargetPos = true;
+
                 Vector3 toTarget = targetPos - transform.position;
                 float dist = toTarget.magnitude;
 
-                // Face target smoothly
+                // Face target
                 Vector3 flatDir = new Vector3(toTarget.x, 0f, toTarget.z);
                 if (flatDir.sqrMagnitude > 0.01f)
                 {
@@ -410,27 +438,30 @@ namespace SWBF2VR.Conquest
                     transform.rotation = Quaternion.Slerp(transform.rotation, desired, dt * 8f);
                 }
 
-                // Maintain firing distance or advance toward CP while engaging
-                if (dist > _preferredCombatRange)
+                // Hold a personal slot on a ring around the target so a squad does not stack on one point.
+                Vector3 flatNorm = flatDir.sqrMagnitude > 0.01f ? flatDir.normalized : transform.forward;
+                Vector3 sideAxis = Vector3.Cross(Vector3.up, flatNorm);
+                float slot = Mathf.Sin(_strafePhase) * 8f;
+                Vector3 holdPoint = targetPos - flatNorm * (_preferredCombatRange * 0.9f) + sideAxis * slot;
+
+                if (dist > _preferredCombatRange + 6f)
                 {
                     _agent.isStopped = false;
-                    _agent.SetDestination(targetPos);
+                    _agent.SetDestination(holdPoint);
                 }
-                else if (dist < 7f)
+                else if (dist < _preferredCombatRange * 0.55f)
                 {
                     _agent.isStopped = false;
-                    Vector3 backOff = transform.position - flatDir.normalized * 4f;
-                    _agent.SetDestination(backOff);
+                    _agent.SetDestination(transform.position - flatNorm * 5f + sideAxis * slot);
                 }
                 else
                 {
-                    // Gentle tactical strafe while shooting
-                    Vector3 side = Vector3.Cross(Vector3.up, flatDir.normalized) * Mathf.Sin(Time.time * 1.4f + _strafePhase) * 2.5f;
+                    Vector3 side = sideAxis * Mathf.Sin(Time.time * 1.2f + _strafePhase) * 2.2f;
                     _agent.isStopped = false;
                     _agent.SetDestination(transform.position + side);
                 }
 
-                // Fire glowing blaster/sniper/rocket projectiles based on bot class
+                // Fire glowing blaster/sniper/rocket projectiles with subtle target-lead prediction
                 if (_fireCooldown <= 0f && dist <= _visionRange && _boltPool != null && _weaponDef != null)
                 {
                     Vector3 muzzlePos = _muzzlePoint != null ? _muzzlePoint.position : (transform.position + Vector3.up * 1.35f + transform.forward * 0.5f);
@@ -441,8 +472,13 @@ namespace SWBF2VR.Conquest
                     }
                     else
                     {
-                        aimPoint = targetPos - Vector3.up * 0.25f;
+                        aimPoint = targetPos - Vector3.up * 0.22f;
                     }
+
+                    // Gentle lead prediction for moving targets so shots track running/strafing players accurately
+                    float boltSpeed = Mathf.Max(25f, _weaponDef.BoltSpeed);
+                    float leadTime = Mathf.Clamp(dist / boltSpeed, 0f, 0.45f) * 0.65f;
+                    aimPoint += _estimatedTargetVel * leadTime;
 
                     Vector3 dir = (aimPoint - muzzlePos).normalized;
                     Quaternion inaccuracy = Quaternion.Euler(
@@ -460,24 +496,25 @@ namespace SWBF2VR.Conquest
 
                     if (Role == BotClass.Heavy)
                     {
-                        _fireCooldown = UnityEngine.Random.Range(3.2f, 4.6f);
+                        _fireCooldown = UnityEngine.Random.Range(3.0f, 4.4f);
                     }
                     else if (Role == BotClass.Sniper)
                     {
-                        _fireCooldown = UnityEngine.Random.Range(1.8f, 2.7f);
+                        _fireCooldown = UnityEngine.Random.Range(1.7f, 2.5f);
                     }
                     else
                     {
                         _fireCooldown = UnityEngine.Random.value < 0.72f
-                            ? Mathf.Max(0.24f, _weaponDef.ShotDelay * 1.8f)
-                            : UnityEngine.Random.Range(0.75f, 1.4f);
+                            ? Mathf.Max(0.24f, _weaponDef.ShotDelay * 1.7f)
+                            : UnityEngine.Random.Range(0.7f, 1.3f);
                     }
                 }
             }
             else if (_objectiveCP != null)
             {
-                Vector3 dest = _objectiveCP.transform.position;
-                if (Vector3.SqrMagnitude(dest - transform.position) > 9f)
+                Vector3 radial = new Vector3(Mathf.Cos(_strafePhase), 0f, Mathf.Sin(_strafePhase));
+                Vector3 dest = _objectiveCP.transform.position + radial * 8f;
+                if (Vector3.SqrMagnitude(dest - transform.position) > 16f)
                 {
                     _agent.isStopped = false;
                     _agent.SetDestination(dest);

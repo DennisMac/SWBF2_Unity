@@ -145,7 +145,7 @@ namespace SWBF2VR.Core
             bolt.Go.transform.localScale = new Vector3(weapon.BoltRadius * 2f, weapon.BoltLength * 0.5f, weapon.BoltRadius * 2f);
             bolt.Velocity = direction.normalized * weapon.BoltSpeed;
             bolt.Color = weapon.BoltColor;
-            bolt.RemainingLife = weapon.IsExplosive ? 4.5f : 2.5f;
+            bolt.RemainingLife = weapon.IsExplosive ? 5.0f : (weapon.BoltSpeed >= 175f ? 3.8f : 2.5f);
             bolt.IsExplosive = weapon.IsExplosive;
             bolt.OwnerTeam = ownerTeam;
             bolt.Damage = damage;
@@ -317,15 +317,37 @@ namespace SWBF2VR.Core
                         continue;
                     }
 
+                    AIStarfighter hitFighter = hit.collider.GetComponentInParent<AIStarfighter>();
+                    if (hitFighter != null && hitFighter.Team == bolt.OwnerTeam)
+                    {
+                        bolt.Go.transform.position = pos + step;
+                        continue;
+                    }
+
+                    SpaceSubsystemTarget hitSub = hit.collider.GetComponentInParent<SpaceSubsystemTarget>();
+                    if (hitSub != null && hitSub.Team == bolt.OwnerTeam)
+                    {
+                        bolt.Go.transform.position = pos + step;
+                        continue;
+                    }
+
                     if (bolt.IsExplosive)
                     {
-                        TriggerExplosion(hit.point + hit.normal * 0.15f, bolt.OwnerTeam, bolt.FromPlayer, 7.5f, 160f);
+                        TriggerExplosion(hit.point + hit.normal * 0.15f, bolt.OwnerTeam, bolt.FromPlayer, hitSub != null || hitFighter != null ? 18f : 7.5f, hitSub != null ? 240f : 160f);
                     }
                     else
                     {
                         if (hitBot != null)
                         {
                             hitBot.ApplyDamage(bolt.Damage, hit.point, bolt.Velocity.normalized, bolt.OwnerTeam, bolt.FromPlayer);
+                        }
+                        else if (hitFighter != null)
+                        {
+                            hitFighter.ApplyDamage(bolt.Damage, hit.point, bolt.OwnerTeam, bolt.FromPlayer);
+                        }
+                        else if (hitSub != null)
+                        {
+                            hitSub.ApplyDamage(bolt.Damage, hit.point, bolt.OwnerTeam, bolt.FromPlayer);
                         }
                         else if (hitVehicle != null)
                         {
@@ -460,10 +482,12 @@ namespace SWBF2VR.Core
             SpawnImpactFlash(pos, new Color(1.0f, 0.52f, 0.12f), 5.2f, 0.48f, withLight: true);
             SpawnImpactFlash(pos, new Color(1.0f, 0.92f, 0.65f), 2.8f, 0.25f, withLight: false);
 
-            // Radial splash damage to enemy bots & vehicles
+            // Radial splash damage to enemy bots, vehicles, AI starfighters & capital ship subsystems
             Collider[] hits = Physics.OverlapSphere(pos, radius, ~0, QueryTriggerInteraction.Ignore);
             var damagedBots = new HashSet<SoldierBot>();
             var damagedVehicles = new HashSet<VRVehicleController>();
+            var damagedFighters = new HashSet<AIStarfighter>();
+            var damagedSubs = new HashSet<SpaceSubsystemTarget>();
             for (int i = 0; i < hits.Length; i++)
             {
                 SoldierBot bot = hits[i].GetComponentInParent<SoldierBot>();
@@ -474,6 +498,20 @@ namespace SWBF2VR.Core
                     float dmg = maxDamage * Mathf.Lerp(0.25f, 1f, falloff);
                     Vector3 dir = (bot.transform.position - pos).normalized;
                     bot.ApplyDamage(dmg, bot.transform.position + Vector3.up * 0.9f, dir, ownerTeam, fromPlayer);
+                    continue;
+                }
+
+                AIStarfighter fighter = hits[i].GetComponentInParent<AIStarfighter>();
+                if (fighter != null && fighter.IsAlive && fighter.Team != ownerTeam && damagedFighters.Add(fighter))
+                {
+                    fighter.ApplyDamage(maxDamage, fighter.transform.position, ownerTeam, fromPlayer);
+                    continue;
+                }
+
+                SpaceSubsystemTarget sub = hits[i].GetComponentInParent<SpaceSubsystemTarget>();
+                if (sub != null && !sub.IsDestroyed && sub.Team != ownerTeam && damagedSubs.Add(sub))
+                {
+                    sub.ApplyDamage(maxDamage, pos, ownerTeam, fromPlayer);
                     continue;
                 }
 

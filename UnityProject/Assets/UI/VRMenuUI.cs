@@ -6,6 +6,7 @@ using UnityEngine.UI;
 using UnityEngine.XR;
 using SWBF2VR.Conquest;
 using SWBF2VR.Core;
+using SWBF2VR.Vehicles;
 
 namespace SWBF2VR.UI
 {
@@ -75,7 +76,12 @@ namespace SWBF2VR.UI
         private MenuButtonEntry _perfBtn;
         private MenuButtonEntry _wifiBtn;
         private MenuButtonEntry _spawnVehicleBtn;
+        private MenuButtonEntry _hudModeBtn;
+        private MenuButtonEntry _collisionBtn;
+        private MenuButtonEntry _flightPitchBtn;
+        private MenuButtonEntry _debugFlyBtn;
         private VRBlasterSystem _blasterSystem;
+        private VRWristHUD _wristHud;
         private readonly List<MenuButtonEntry> _mapButtons = new List<MenuButtonEntry>();
         private readonly List<MenuButtonEntry> _allButtons = new List<MenuButtonEntry>();
         private MenuButtonEntry _hoveredButton;
@@ -232,6 +238,11 @@ namespace SWBF2VR.UI
 
             if (Conquest == null) Conquest = FindFirstObjectByType<ConquestManager>();
             if (_blasterSystem == null) _blasterSystem = FindFirstObjectByType<VRBlasterSystem>();
+            if (_wristHud == null) _wristHud = FindFirstObjectByType<VRWristHUD>();
+            if (_hudModeBtn != null && _wristHud != null)
+            {
+                _hudModeBtn.Label.text = _wristHud.ModeDisplayLabel;
+            }
             if (Conquest != null)
             {
                 if (_squadSizeBtn != null)
@@ -256,6 +267,26 @@ namespace SWBF2VR.UI
             if (_spawnVehicleBtn != null && Bootstrapper != null && Bootstrapper.Vehicles != null)
             {
                 _spawnVehicleBtn.Label.text = $"Spawn: {Bootstrapper.Vehicles.NextMenuVehicleName}";
+            }
+
+            if (_collisionBtn != null)
+            {
+                CollisionDebugView collision = Bootstrapper.CollisionDebug;
+                _collisionBtn.Label.text = collision != null ? collision.ModeDisplayLabel : "Coll: Visual";
+                _collisionBtn.Bg.color = collision != null && collision.CurrentMode != CollisionDebugView.Mode.Visual
+                    ? BtnActive
+                    : BtnNormal;
+            }
+            if (_flightPitchBtn != null)
+            {
+                _flightPitchBtn.Label.text = VRVehicleController.InvertFlightPitch ? "Pitch: Invert" : "Pitch: Normal";
+                _flightPitchBtn.Bg.color = VRVehicleController.InvertFlightPitch ? BtnActive : BtnNormal;
+            }
+            if (_debugFlyBtn != null)
+            {
+                bool flying = PlayerRig != null && PlayerRig.DebugFlyMode;
+                _debugFlyBtn.Label.text = flying ? "Fly: On" : "Fly: Off";
+                _debugFlyBtn.Bg.color = flying ? BtnActive : BtnNormal;
             }
 
             if (PlayerRig != null)
@@ -364,7 +395,7 @@ namespace SWBF2VR.UI
             var canvas = _menuRoot.AddComponent<Canvas>();
             canvas.renderMode = RenderMode.WorldSpace;
             var rt = _menuRoot.GetComponent<RectTransform>();
-            rt.sizeDelta = new Vector2(920f, 640f);
+            rt.sizeDelta = new Vector2(920f, 800f);
             rt.localScale = Vector3.one * 0.0017f;
 
             // Main background panel
@@ -461,8 +492,8 @@ namespace SWBF2VR.UI
                 Bootstrapper?.MusicStreamer?.NextTrack();
             });
 
-            // Bottom comfort & performance bar (6 buttons evenly spaced)
-            _turnBtn = CreateButton(_menuRoot.transform, "TurnModeBtn", "Turn: Snap 30°", new Vector2(-362f, -264f), new Vector2(138f, 50f), 14, () =>
+            // Bottom comfort, HUD & performance bar (7 buttons evenly spaced)
+            _turnBtn = CreateButton(_menuRoot.transform, "TurnModeBtn", "Turn: Snap 30°", new Vector2(-372f, -264f), new Vector2(116f, 50f), 13, () =>
             {
                 if (PlayerRig != null)
                 {
@@ -471,7 +502,7 @@ namespace SWBF2VR.UI
                 }
             });
 
-            _heightBtn = CreateButton(_menuRoot.transform, "HeightModeBtn", "Height: Seated", new Vector2(-217f, -264f), new Vector2(138f, 50f), 14, () =>
+            _heightBtn = CreateButton(_menuRoot.transform, "HeightModeBtn", "Height: Seated", new Vector2(-248f, -264f), new Vector2(116f, 50f), 13, () =>
             {
                 if (PlayerRig != null)
                 {
@@ -480,7 +511,7 @@ namespace SWBF2VR.UI
                 }
             });
 
-            _speedBtn = CreateButton(_menuRoot.transform, "SpeedBtn", "Speed: Normal", new Vector2(-72f, -264f), new Vector2(138f, 50f), 14, () =>
+            _speedBtn = CreateButton(_menuRoot.transform, "SpeedBtn", "Speed: Normal", new Vector2(-124f, -264f), new Vector2(116f, 50f), 13, () =>
             {
                 if (PlayerRig != null)
                 {
@@ -489,22 +520,52 @@ namespace SWBF2VR.UI
                 }
             });
 
-            _perfBtn = CreateButton(_menuRoot.transform, "ShadowsBtn", "Shadows: ON", new Vector2(72f, -264f), new Vector2(138f, 50f), 14, () =>
+            _hudModeBtn = CreateButton(_menuRoot.transform, "HudModeBtn", "HUD: Visor", new Vector2(0f, -264f), new Vector2(116f, 50f), 13, () =>
+            {
+                if (_wristHud == null) _wristHud = FindFirstObjectByType<VRWristHUD>();
+                _wristHud?.CyclePlacementMode();
+                RefreshMenuState();
+            });
+
+            _perfBtn = CreateButton(_menuRoot.transform, "ShadowsBtn", "Shadows: ON", new Vector2(124f, -264f), new Vector2(116f, 50f), 13, () =>
             {
                 Bootstrapper?.PerfOptimizer?.ToggleShadows();
                 RefreshMenuState();
             });
 
-            CreateButton(_menuRoot.transform, "ResetSpawnBtn", "Reset Spawn", new Vector2(217f, -264f), new Vector2(138f, 50f), 14, () =>
+            CreateButton(_menuRoot.transform, "ResetSpawnBtn", "Reset Spawn", new Vector2(248f, -264f), new Vector2(116f, 50f), 13, () =>
             {
                 PlayerRig?.ResetToSpawn();
                 SetMenuOpen(false);
             });
 
-            CreateButton(_menuRoot.transform, "CloseBtn", "Close Menu", new Vector2(362f, -264f), new Vector2(138f, 50f), 14, () =>
+            CreateButton(_menuRoot.transform, "CloseBtn", "Close Menu", new Vector2(372f, -264f), new Vector2(116f, 50f), 13, () =>
             {
                 SetMenuOpen(false);
             });
+
+            _collisionBtn = CreateButton(_menuRoot.transform, "CollisionDebugBtn", "Coll: Visual", new Vector2(-360f, -324f), new Vector2(160f, 42f), 13, () =>
+            {
+                Bootstrapper?.CollisionDebug?.CycleMode();
+                RefreshMenuState();
+            });
+            _flightPitchBtn = CreateButton(_menuRoot.transform, "FlightPitchBtn", "Pitch: Normal", new Vector2(-180f, -324f), new Vector2(160f, 42f), 13, () =>
+            {
+                VRVehicleController.InvertFlightPitch = !VRVehicleController.InvertFlightPitch;
+                RefreshMenuState();
+            });
+            CreateText(_menuRoot.transform, "CollisionLegend",
+                "F8 cycles collision. Cyan mesh, yellow fallback, green terrain, orange box, magenta sphere, red capsule.",
+                12, TextAnchor.MiddleLeft, new Vector2(200f, -324f), new Vector2(480f, 42f), new Color(0.75f, 0.85f, 0.95f));
+
+            _debugFlyBtn = CreateButton(_menuRoot.transform, "DebugFlyBtn", "Fly: Off", new Vector2(-300f, -372f), new Vector2(200f, 42f), 14, () =>
+            {
+                PlayerRig?.ToggleDebugFlyMode();
+                RefreshMenuState();
+            });
+            CreateText(_menuRoot.transform, "DebugFlyHint",
+                "F9. Look to aim, stick or WASD to move, sprint to go faster. Passes through colliders.",
+                12, TextAnchor.MiddleLeft, new Vector2(160f, -372f), new Vector2(560f, 42f), new Color(0.75f, 0.85f, 0.95f));
         }
 
         private MenuButtonEntry CreateButton(Transform parent, string name, string label, Vector2 anchoredPos, Vector2 size, int fontSize, Action onClick)

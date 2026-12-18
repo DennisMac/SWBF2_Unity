@@ -192,12 +192,26 @@ namespace SWBF2VR.Loader
             "wpn_xwing_blaster_fire",
             "wpn_jedistrftr_blaster_fire",
             "wpn_drdfghtr_blaster_fire",
-            "eng_repgunship_mid_lp"
+            "eng_repgunship_mid_lp",
+            // Medical & GNK Gonk support droids
+            "droid_gonk_01",
+            "droid_gonk_02",
+            "droid_gonk_03",
+            "droid_gonk_04"
         };
 
         public List<WeaponDefinition> Weapons { get; } = new List<WeaponDefinition>();
         public List<VehicleDefinition> Vehicles { get; } = new List<VehicleDefinition>();
         public ImportedModel GrenadeModel { get; private set; }
+        public ImportedModel CommandPostModel { get; private set; }
+        public ImportedModel RepublicIconModel { get; private set; }
+        public ImportedModel CisIconModel { get; private set; }
+        public ImportedModel RebelIconModel { get; private set; }
+        public ImportedModel EmpireIconModel { get; private set; }
+        public ImportedModel MedicalDroidModel { get; private set; }
+        public ImportedModel AmmoDroidModel { get; private set; }
+        public ImportedModel HealthIconModel { get; private set; }
+        public ImportedModel AmmoIconModel { get; private set; }
         public ImportedModel FriendlySoldierModel { get; private set; }
         public ImportedModel FriendlySniperModel { get; private set; }
         public ImportedModel EnemySoldierModel { get; private set; }
@@ -230,6 +244,8 @@ namespace SWBF2VR.Loader
         public AudioClip ScopeZoomOutSound { get; private set; }
         public AudioClip UiClickSound { get; private set; }
         public AudioClip UiBackSound { get; private set; }
+        public AudioClip[] GonkSounds { get; private set; } = Array.Empty<AudioClip>();
+        public AudioClip MedicalHealSound { get; private set; }
 
         private readonly Dictionary<SwbfFaction, FactionLoadout> _factions = new Dictionary<SwbfFaction, FactionLoadout>();
         private LvlSession _session;
@@ -381,6 +397,8 @@ namespace SWBF2VR.Loader
             ScopeZoomOutSound = _sounds.FindFirstClip("wpn_sniperrifle_zoomout");
             UiClickSound = _sounds.FindFirstClip("ui_menumove") ?? SwitchSound;
             UiBackSound = _sounds.FindFirstClip("ui_menuback") ?? SwitchSound;
+            GonkSounds = _sounds.FindClips("droid_gonk_01", "droid_gonk_02", "droid_gonk_03", "droid_gonk_04");
+            MedicalHealSound = _sounds.CreateProceduralBlasterClip("SFX_MedHeal", 640f, 1180f, 0.22f, 0.02f);
 
             // Player Weapons (slots 0..7)
             WeaponDefinition impRifle = TryAddWeapon("E-11 Imperial Rifle", "imp_weap_inf_rifle", new[] { "imp_weap_inf_rifle", "imp_1st_weap_inf_rifle" },
@@ -450,6 +468,17 @@ namespace SWBF2VR.Loader
                 "com_weap_inf_thermaldetonator_ord",
                 "imp_weap_inf_thermaldetonator"
             });
+
+            // Authentic Command Post pedestal, faction holo emblems & support droids from ingame.lvl
+            CommandPostModel = TryLoadFirstModel(new[] { "com_bldg_controlzone" });
+            RepublicIconModel = TryLoadFirstModel(new[] { "com_icon_republic" });
+            CisIconModel = TryLoadFirstModel(new[] { "com_icon_cis" });
+            RebelIconModel = TryLoadFirstModel(new[] { "com_icon_alliance" });
+            EmpireIconModel = TryLoadFirstModel(new[] { "com_icon_imperial" });
+            MedicalDroidModel = TryLoadFirstModel(new[] { "com_item_healthrecharge" });
+            AmmoDroidModel = TryLoadFirstModel(new[] { "com_item_weaponrecharge" });
+            HealthIconModel = TryLoadFirstModel(new[] { "com_icon_health" });
+            AmmoIconModel = TryLoadFirstModel(new[] { "com_icon_ammo" });
 
             // Load authentic 25-bone skinned soldier models for all 4 factions
             ImportedModel repAssault = TryLoadFirstModel(new[] { "rep_inf_ep3trooper", "rep_inf_ep3sniper" });
@@ -1132,6 +1161,17 @@ namespace SWBF2VR.Loader
             Vehicles.Clear();
             _factions.Clear();
             GrenadeModel = null;
+            CommandPostModel = null;
+            RepublicIconModel = null;
+            CisIconModel = null;
+            RebelIconModel = null;
+            EmpireIconModel = null;
+            MedicalDroidModel = null;
+            AmmoDroidModel = null;
+            HealthIconModel = null;
+            AmmoIconModel = null;
+            GonkSounds = Array.Empty<AudioClip>();
+            MedicalHealSound = null;
             FriendlySoldierModel = null;
             FriendlySniperModel = null;
             EnemySoldierModel = null;

@@ -19,6 +19,7 @@ namespace SWBF2VR.Core
         public Transform LeftHand;
         public Transform RightHand;
         public bool FreezeMovement { get; set; }
+        public bool DebugFlyMode { get; private set; }
         public bool IsInVehicle => ActiveVehicle != null;
         public VRVehicleController ActiveVehicle { get; private set; }
         private bool _vehicleAllowsPitch;
@@ -58,6 +59,7 @@ namespace SWBF2VR.Core
         private float _desktopYaw;
         private Vector3 _lastSpawnPosition;
         private Quaternion _lastSpawnRotation = Quaternion.identity;
+        private int _postTeleportGraceFrames;
 
         private void Awake()
         {
@@ -109,7 +111,31 @@ namespace SWBF2VR.Core
             _desktopYaw = flatEuler.y;
             _desktopPitch = 0f;
             _verticalVelocity = 0f;
-            if (_cc != null) _cc.enabled = true;
+            _postTeleportGraceFrames = 3;
+            if (_cc != null) _cc.enabled = !DebugFlyMode;
+            Physics.SyncTransforms();
+        }
+
+        public void ToggleDebugFlyMode()
+        {
+            SetDebugFlyMode(!DebugFlyMode);
+        }
+
+        public void SetDebugFlyMode(bool enabled)
+        {
+            if (DebugFlyMode == enabled) return;
+
+            if (enabled && IsInVehicle && ActiveVehicle != null)
+            {
+                ActiveVehicle.ExitVehicle(forceImmediate: true);
+            }
+
+            DebugFlyMode = enabled;
+            _verticalVelocity = 0f;
+            if (_cc != null) _cc.enabled = !enabled && !IsInVehicle;
+            Debug.Log(enabled
+                ? "[SWBF2VR] Debug fly ON. Move where you look. Passes through colliders. F9 toggles."
+                : "[SWBF2VR] Debug fly OFF.");
         }
 
         public void SetSeatedMode(bool seated)
@@ -153,6 +179,7 @@ namespace SWBF2VR.Core
 
         public void EnterVehicle(VRVehicleController vehicle, Transform seatAnchor, bool allowPitch)
         {
+            if (DebugFlyMode) SetDebugFlyMode(false);
             ActiveVehicle = vehicle;
             _vehicleAllowsPitch = allowPitch;
             _verticalVelocity = 0f;
@@ -210,6 +237,23 @@ namespace SWBF2VR.Core
                 return;
             }
 
+            // Clamp dt so heavy startup / map-load frames never tunnel CharacterController through thin terrain
+            float dt = Mathf.Min(Time.deltaTime, 0.04f);
+
+            if (_postTeleportGraceFrames > 0)
+            {
+                _postTeleportGraceFrames--;
+                if (xrActive) UpdateXrHands();
+                _verticalVelocity = 0f;
+                return;
+            }
+
+            if (DebugFlyMode)
+            {
+                UpdateDebugFly(xrActive, dt);
+                return;
+            }
+
             Vector2 moveInput = Vector2.zero;
             bool sprinting = false;
             bool jumpPressedNow = false;
@@ -243,7 +287,7 @@ namespace SWBF2VR.Core
             }
             else
             {
-                _coyoteTimer = Mathf.Max(0f, _coyoteTimer - Time.deltaTime);
+                _coyoteTimer = Mathf.Max(0f, _coyoteTimer - dt);
             }
 
             if (jumpTriggered && _coyoteTimer > 0f)
@@ -257,18 +301,79 @@ namespace SWBF2VR.Core
             }
             else if (!_cc.isGrounded)
             {
-                _verticalVelocity += Gravity * Time.deltaTime;
+                _verticalVelocity = Mathf.Max(-24f, _verticalVelocity + Gravity * dt);
             }
 
-            Vector3 velocity = horizontalMove + Vector3.up * _verticalVelocity;
-            _cc.Move(velocity * Time.deltaTime);
+            Vector3 prevPos = transform.position;
+            Vector3 moveStep = (horizontalMove + Vector3.up * _verticalVelocity) * dt;
+            _cc.Move(moveStep);
+
+            // Anti-tunneling safety check against thin single-sided SWBF2 terrain/floor meshes
+            if (_verticalVelocity <= 0f)
+            {
+                Vector3 afterPos = transform.position;
+                float probeStartY = Mathf.Max(prevPos.y, afterPos.y) + 0.55f;
+                float probeDist = (probeStartY - afterPos.y) + 0.12f;
+                if (Physics.Raycast(new Vector3(afterPos.x, probeStartY, afterPos.z), Vector3.down, out RaycastHit floorHit, probeDist, ~0, QueryTriggerInteraction.Ignore)
+                    && !floorHit.transform.IsChildOf(transform)
+                    && floorHit.normal.y >= 0.45f
+                    && afterPos.y < floorHit.point.y - 0.02f)
+                {
+                    _cc.enabled = false;
+                    transform.position = new Vector3(afterPos.x, floorHit.point.y + 0.02f, afterPos.z);
+                    _cc.enabled = true;
+                    _verticalVelocity = -1f;
+                }
+            }
 
             // Fall-out-of-world safety net (e.g., jumping off a Kamino platform or Bespin walkway)
-            if (transform.position.y < _lastSpawnPosition.y - 45f)
+            if (transform.position.y < _lastSpawnPosition.y - 35f)
             {
                 Debug.Log("[SWBF2VR] Player fell below play area; returning to spawn.");
                 ResetToSpawn();
             }
+        }
+
+        private void UpdateDebugFly(bool xrActive, float dt)
+        {
+            Vector2 moveInput = Vector2.zero;
+            bool sprinting = false;
+            float vertical = 0f;
+
+            if (xrActive)
+            {
+                ApplyHeightOffset();
+                UpdateXrHands();
+                ReadXrLocomotion(out moveInput, out float turnX, out sprinting, out bool jumpPressed);
+                HandleSnapTurn(turnX);
+
+                var right = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
+                if (right.isValid && right.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primary2DAxis, out Vector2 rightStick))
+                {
+                    if (Mathf.Abs(rightStick.y) > 0.15f) vertical = rightStick.y;
+                }
+                if (jumpPressed) vertical = 1f;
+            }
+            else
+            {
+                ReadDesktopFallback(out moveInput, out sprinting, out _);
+                Keyboard kb = Keyboard.current;
+                if (kb != null)
+                {
+                    if (kb.spaceKey.isPressed) vertical += 1f;
+                    if (kb.leftCtrlKey.isPressed) vertical -= 1f;
+                }
+            }
+
+            Transform head = PlayerCamera != null ? PlayerCamera.transform : transform;
+            Vector3 forward = head.forward;
+            Vector3 rightAxis = Vector3.ProjectOnPlane(head.right, Vector3.up);
+            if (rightAxis.sqrMagnitude < 0.001f) rightAxis = transform.right;
+            rightAxis.Normalize();
+
+            float speed = MoveSpeed * 2.4f * (sprinting ? 2.2f : 1f);
+            Vector3 delta = (forward * moveInput.y + rightAxis * moveInput.x + Vector3.up * vertical) * speed * dt;
+            transform.position += delta;
         }
 
         /// <summary>

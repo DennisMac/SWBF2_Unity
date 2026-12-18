@@ -31,6 +31,17 @@ namespace SWBF2VR.Loader
         public string ClassHisATK;
     }
 
+    public struct SpaceTargetInfo
+    {
+        public string Name;
+        public string DisplayLabel;
+        public int Team; // 1 = Friendly (Rebels/Republic), 2 = Enemy (Empire/CIS)
+        public bool IsTurret;
+        public Vector3 Position;
+        public Quaternion Rotation;
+        public GameObject TargetObject;
+    }
+
     public sealed class LoadedWorldResult : IDisposable
     {
         public string WorldName;
@@ -43,6 +54,7 @@ namespace SWBF2VR.Loader
         public int SkyMeshCount;
         public List<CommandPostInfo> CommandPosts = new List<CommandPostInfo>();
         public List<VehicleSpawnInfo> VehicleSpawns = new List<VehicleSpawnInfo>();
+        public List<SpaceTargetInfo> SpaceTargets = new List<SpaceTargetInfo>();
         public NavMeshSurface NavMesh;
 
         private readonly LvlSession _session;
@@ -144,6 +156,15 @@ namespace SWBF2VR.Loader
             var terrainBounds = new Bounds(Vector3.zero, Vector3.zero);
             bool hasTerrainBounds = false;
 
+            // SWBF2 keeps Conquest, CTF, Hunt, and campaign posts in separate worlds inside the same .lvl.
+            // The original game loads only the mode world. Mixing them stacks extra posts, including
+            // design-layer zones that sit under the terrain (tat2 jawa_cp).
+            string commandPostWorld = SelectCommandPostWorld(worlds, isSpaceMap);
+            if (!string.IsNullOrEmpty(commandPostWorld))
+            {
+                Debug.Log($"[SWBF2VR] Command posts for '{mapLvlRelativePath}' come from world '{commandPostWorld}'.");
+            }
+
             foreach (IntPtr worldPtr in worlds)
             {
                 if (LibSWBF2Native.World_FetchAllFields(worldPtr, out IntPtr wNamePtr, out IntPtr skyNamePtr, out IntPtr terrPtr) == 0)
@@ -203,10 +224,8 @@ namespace SWBF2VR.Loader
                             ? SwbfConvert.ToUnityRot(Marshal.PtrToStructure<SwbfVec4>(rotPtr))
                             : Quaternion.identity;
 
-                        // Collect Command Posts & spawn markers as priority spawn candidates
-                        if (ecName.IndexOf("controlzone", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            ecName.IndexOf("commandpost", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            instName.IndexOf("cp", StringComparison.OrdinalIgnoreCase) == 0)
+                        // Collect Command Posts from the Conquest world only, matching the original mode load.
+                        if (IsCommandPostForWorld(wName, commandPostWorld, ecName, instName, isSpaceMap))
                         {
                             primarySpawnCandidates.Add((pos, rot));
 
@@ -286,14 +305,28 @@ namespace SWBF2VR.Loader
                         }
 
                         string geomName = ResolveProperty(instPtr, ecPtr, "GeometryName");
+
+                        // Capture Space Battle exterior turrets & capital ship subsystems even when GeometryName is empty (e.g. turret spawns)
+                        bool isSpaceTurret = isSpaceMap &&
+                            (ecName.IndexOf("tur_bldg_spa", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             ecName.IndexOf("frigateturret", StringComparison.OrdinalIgnoreCase) >= 0);
+
                         if (string.IsNullOrEmpty(geomName))
                         {
+                            if (isSpaceTurret)
+                            {
+                                TryRecordSpaceTarget(result.SpaceTargets, instName, ecName, pos, rot, targetGo: null, isTurret: true);
+                            }
                             continue;
                         }
 
                         ImportedModel model = meshes.GetOrLoad(geomName, loadCollisionMeshes);
                         if (model == null)
                         {
+                            if (isSpaceTurret)
+                            {
+                                TryRecordSpaceTarget(result.SpaceTargets, instName, ecName, pos, rot, targetGo: null, isTurret: true);
+                            }
                             continue;
                         }
 
@@ -307,6 +340,11 @@ namespace SWBF2VR.Loader
 
                         var mr = go.AddComponent<MeshRenderer>();
                         mr.sharedMaterials = model.Materials;
+
+                        if (isSpaceMap)
+                        {
+                            TryRecordSpaceTarget(result.SpaceTargets, instName, ecName, pos, rot, go, isSpaceTurret);
+                        }
 
                         // Hangar containment forcefields (e.g. imp_cap_stardestroyer_shield, cis_fedcruiser_shield_blue)
                         // must remain visually intact while allowing starfighters to fly straight out into space.
@@ -522,6 +560,73 @@ namespace SWBF2VR.Loader
             return false;
         }
 
+        private static void TryRecordSpaceTarget(
+            List<SpaceTargetInfo> targets,
+            string instName,
+            string ecName,
+            Vector3 pos,
+            Quaternion rot,
+            GameObject targetGo,
+            bool isTurret)
+        {
+            string combined = ((instName ?? string.Empty) + " " + (ecName ?? string.Empty)).ToLowerInvariant();
+
+            string label = null;
+            if (isTurret)
+            {
+                label = "Ship Turret";
+            }
+            else if (combined.Contains("destruct") || combined.Contains("dest_tower") || combined.Contains("dest_engine") ||
+                     combined.Contains("shieldgen") || combined.Contains("engine_tank") || combined.Contains("life_int"))
+            {
+                if (combined.Contains("shield")) label = "Shield Generator";
+                else if (combined.Contains("bridge") || combined.Contains("tower")) label = "Bridge Tower";
+                else if (combined.Contains("engine") || combined.Contains("eng0")) label = "Main Engines";
+                else if (combined.Contains("comm") || combined.Contains("antenna")) label = "Comms Array";
+                else if (combined.Contains("sensor")) label = "Sensor Array";
+                else if (combined.Contains("life")) label = "Life Support";
+                else label = "Ship Subsystem";
+            }
+
+            if (label == null) return;
+
+            // Skip sensor prop spinners that overlap the exact same coordinate as the sensor relay
+            for (int i = 0; i < targets.Count; i++)
+            {
+                if (Vector3.SqrMagnitude(targets[i].Position - pos) < 16f * 16f) return;
+            }
+
+            // Determine team ownership from instance/entity class naming (Team 1 = Rebels/Republic, Team 2 = Empire/CIS)
+            int team = 0;
+            if (combined.Contains("_imp") || combined.Contains("imp_") || combined.Contains("mpit") ||
+                combined.Contains("_cis") || combined.Contains("cis_") || combined.Contains("ciseng") ||
+                combined.Contains("cisbridge") || combined.Contains("stardestroyer") || combined.Contains("fedcruiser") ||
+                combined.Contains("shield_l") || combined.Contains("shield_r") || combined.Contains("engine_l") ||
+                combined.Contains("engine_c") || combined.Contains("engine_r"))
+            {
+                team = 2;
+            }
+            else if (combined.Contains("_all") || combined.Contains("all_") || combined.Contains("mpat") ||
+                     combined.Contains("_rep") || combined.Contains("rep_") || combined.Contains("rebelcruiser") ||
+                     combined.Contains("engine_a") || combined.Contains("assultship"))
+            {
+                team = 1;
+            }
+
+            if (team == 0) return;
+
+            targets.Add(new SpaceTargetInfo
+            {
+                Name = string.IsNullOrEmpty(instName) ? ecName : instName,
+                DisplayLabel = label,
+                Team = team,
+                IsTurret = isTurret,
+                Position = pos,
+                Rotation = rot,
+                TargetObject = targetGo
+            });
+        }
+
         private static string ResolveSpaceSkySubLvl(string mapLvlRelativePath)
         {
             string lower = (mapLvlRelativePath ?? string.Empty).ToLowerInvariant();
@@ -534,6 +639,126 @@ namespace SWBF2VR.Loader
             if (lower.Contains("spa9")) return "tat";
             if (lower.Contains("spa5")) return "pol";
             return "yav";
+        }
+
+        private static string SelectCommandPostWorld(List<IntPtr> worlds, bool isSpaceMap)
+        {
+            string bestConquest = null;
+            int bestConquestCount = 0;
+            string bestFallback = null;
+            int bestFallbackScore = 0;
+
+            for (int w = 0; w < worlds.Count; w++)
+            {
+                if (LibSWBF2Native.World_FetchAllFields(worlds[w], out IntPtr namePtr, out _, out _) == 0)
+                {
+                    continue;
+                }
+
+                string wName = SwbfConvert.PtrToAnsiString(namePtr);
+                if (string.IsNullOrEmpty(wName) || wName.EndsWith("_reflections", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                CountCommandPosts(worlds[w], isSpaceMap, out int takeable, out int spacePosts);
+                if (IsConquestWorldName(wName) && takeable > bestConquestCount)
+                {
+                    bestConquest = wName;
+                    bestConquestCount = takeable;
+                }
+
+                int score = takeable * 10 + spacePosts;
+                string lower = wName.ToLowerInvariant();
+                if (lower.Contains("campaign") || lower.Contains("hunt") || lower.Contains("tdm") || lower.Contains("1flag") || lower.Contains("ctf"))
+                {
+                    score -= 1000;
+                }
+                if (lower.Contains("mp_") || lower.Contains("gameplay") || lower.Contains("obj_spawn") || lower.Contains("ass_spawn"))
+                {
+                    score += 3;
+                }
+                if (score > bestFallbackScore)
+                {
+                    bestFallbackScore = score;
+                    bestFallback = wName;
+                }
+            }
+
+            if (bestConquestCount > 0) return bestConquest;
+            return bestFallbackScore > 0 ? bestFallback : null;
+        }
+
+        private static void CountCommandPosts(IntPtr worldPtr, bool isSpaceMap, out int takeable, out int spacePosts)
+        {
+            takeable = 0;
+            spacePosts = 0;
+            if (!LibSWBF2Native.World_GetChildrenList(worldPtr, WorldChildList.Instances, out IntPtr instListPtr, out int instCount, out int instStride)
+                || instListPtr == IntPtr.Zero)
+            {
+                return;
+            }
+
+            for (int i = 0; i < instCount; i++)
+            {
+                IntPtr instPtr = IntPtr.Add(instListPtr, i * instStride);
+                if (LibSWBF2Native.Instance_FetchSimpleFields(instPtr, out IntPtr namePtr, out _, out _, out IntPtr ecNamePtr, out _) == 0)
+                {
+                    continue;
+                }
+
+                string ecName = SwbfConvert.PtrToAnsiString(ecNamePtr);
+                if (IsTakeableCommandPost(ecName)) takeable++;
+                else if (isSpaceMap && IsSpaceCommandPost(ecName)) spacePosts++;
+            }
+        }
+
+        private static bool IsCommandPostForWorld(string worldName, string commandPostWorld, string ecName, string instName, bool isSpaceMap)
+        {
+            if (string.IsNullOrEmpty(commandPostWorld) ||
+                !string.Equals(worldName, commandPostWorld, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (IsTakeableCommandPost(ecName)) return true;
+            if (!isSpaceMap) return false;
+
+            // Space maps mark hangar posts with CTF or untakeable control zones rather than Conquest posts.
+            return IsSpaceCommandPost(ecName) ||
+                   ecName.IndexOf("commandpost", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   (instName.IndexOf("cp", StringComparison.OrdinalIgnoreCase) == 0 &&
+                    ecName.IndexOf("vehicle_spawn", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    ecName.IndexOf("invisible", StringComparison.OrdinalIgnoreCase) < 0);
+        }
+
+        private static bool IsConquestWorldName(string worldName)
+        {
+            string n = worldName.ToLowerInvariant();
+            if (n.Contains("xl")) return false;
+            return n.EndsWith("_con") ||
+                   n.EndsWith("_conquest") ||
+                   n.EndsWith("_concp") ||
+                   n.EndsWith("_cps") ||
+                   n.Contains("cp-conquest") ||
+                   n.Contains("cp_conquest");
+        }
+
+        private static bool IsTakeableCommandPost(string ecName)
+        {
+            if (string.IsNullOrEmpty(ecName)) return false;
+            if (ecName.IndexOf("invisible", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            if (ecName.IndexOf("untakeable", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            if (ecName.IndexOf("controlzone_ctf", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            return ecName.IndexOf("controlzone", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   ecName.IndexOf("commandpost", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool IsSpaceCommandPost(string ecName)
+        {
+            if (string.IsNullOrEmpty(ecName)) return false;
+            if (ecName.IndexOf("invisible", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            return ecName.IndexOf("controlzone", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static string ResolveProperty(IntPtr instPtr, IntPtr ecPtr, string propName)

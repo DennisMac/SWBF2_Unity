@@ -26,6 +26,15 @@ namespace SWBF2VR.Core
         public int CurrentAmmo => _currentAmmo;
         public WeaponArsenalLoader Arsenal => _arsenal;
 
+        public bool RefillAmmoFromDroid()
+        {
+            if (_activeWeapon == null || _activeWeapon.IsLightsaber) return false;
+            if (_currentAmmo >= _activeWeapon.ClipSize && _reloadRemaining <= 0f) return false;
+            _currentAmmo = _activeWeapon.ClipSize;
+            _reloadRemaining = 0f;
+            return true;
+        }
+
         private WeaponArsenalLoader _arsenal;
         private int _weaponIndex;
         private WeaponDefinition _activeWeapon;

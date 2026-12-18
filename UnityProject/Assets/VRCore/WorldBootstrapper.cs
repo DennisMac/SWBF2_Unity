@@ -39,6 +39,8 @@ namespace SWBF2VR.Core
         private VehicleGalleryManager _vehicleGallery;
         private QuestWifiFileServer _wifiServer;
         private VehicleManager _vehicles;
+        private SpaceBattleManager _spaceBattle;
+        private CollisionDebugView _collisionDebug;
         private GameObject _missingDataPanel;
         private TextMesh _missingDataText;
         private readonly List<string> _discoveredMaps = new List<string>();
@@ -50,6 +52,8 @@ namespace SWBF2VR.Core
         public VehicleGalleryManager VehicleGallery => _vehicleGallery;
         public QuestWifiFileServer WifiServer => _wifiServer;
         public VehicleManager Vehicles => _vehicles;
+        public SpaceBattleManager SpaceBattle => _spaceBattle;
+        public CollisionDebugView CollisionDebug => _collisionDebug;
 
         private void Start()
         {
@@ -291,6 +295,16 @@ namespace SWBF2VR.Core
                 _vehicles.MenuUI = menuUI;
             }
 
+            _spaceBattle = FindFirstObjectByType<SpaceBattleManager>();
+            if (_spaceBattle == null)
+            {
+                var spaceGo = new GameObject("Space Battle Manager");
+                _spaceBattle = spaceGo.AddComponent<SpaceBattleManager>();
+                _spaceBattle.PlayerRig = PlayerRig;
+                _spaceBattle.BoltPool = boltPool;
+                _spaceBattle.BlasterSystem = blaster;
+            }
+
             _conquest = FindFirstObjectByType<ConquestManager>();
             if (_conquest == null)
             {
@@ -300,8 +314,10 @@ namespace SWBF2VR.Core
                 _conquest.BoltPool = boltPool;
                 _conquest.BlasterSystem = blaster;
                 _conquest.Vehicles = _vehicles;
+                _conquest.SpaceBattle = _spaceBattle;
             }
             _vehicles.Conquest = _conquest;
+            _spaceBattle.Conquest = _conquest;
 
             VRWristHUD wristHud = FindFirstObjectByType<VRWristHUD>();
             if (wristHud == null)
@@ -354,7 +370,19 @@ namespace SWBF2VR.Core
             }
 
             Keyboard kb = Keyboard.current;
-            if (kb == null || _discoveredMaps.Count == 0) return;
+            if (kb == null) return;
+
+            if (kb.f8Key.wasPressedThisFrame)
+            {
+                _collisionDebug?.CycleMode();
+            }
+
+            if (kb.f9Key.wasPressedThisFrame)
+            {
+                PlayerRig?.ToggleDebugFlyMode();
+            }
+
+            if (_discoveredMaps.Count == 0) return;
 
             if (kb.rightBracketKey.wasPressedThisFrame)
             {
@@ -372,6 +400,7 @@ namespace SWBF2VR.Core
         {
             _vehicleGallery?.CloseGallery();
             _conquest?.ClearMatch();
+            _collisionDebug = null;
             _currentWorld?.Dispose();
             _currentWorld = null;
             _activeMapLvl = "Character Gallery";
@@ -392,6 +421,7 @@ namespace SWBF2VR.Core
         {
             _gallery?.CloseGallery();
             _conquest?.ClearMatch();
+            _collisionDebug = null;
             _currentWorld?.Dispose();
             _currentWorld = null;
             _activeMapLvl = "Vehicle Gallery";
@@ -411,6 +441,7 @@ namespace SWBF2VR.Core
             _gallery?.CloseGallery();
             _vehicleGallery?.CloseGallery();
             _conquest?.ClearMatch();
+            _collisionDebug = null;
             _currentWorld?.Dispose();
             _currentWorld = null;
 
@@ -431,6 +462,11 @@ namespace SWBF2VR.Core
                         PlayerRig.PlayerCamera.farClipPlane = _currentWorld.IsSpaceMap ? 6500f : 2000f;
                     }
                     PlayerRig.TeleportTo(_currentWorld.SuggestedSpawnPoint, _currentWorld.SuggestedSpawnRotation);
+                }
+
+                if (_currentWorld.RootObject != null)
+                {
+                    _collisionDebug = _currentWorld.RootObject.AddComponent<CollisionDebugView>();
                 }
 
                 _conquest?.StartMatchForWorld(_currentWorld);
